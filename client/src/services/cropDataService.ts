@@ -29,10 +29,12 @@ export async function getCropPrices(forceRefresh = false): Promise<CropPrice[]> 
     localStorage.removeItem(PRICE_CACHE_KEY);
   }
 
-  // Proxied through our server so the data.gov.in API key never ships to
-  // browsers, CORS is not needed upstream, and responses are cached for 6h.
-  const params = new URLSearchParams({ state: 'Tamil Nadu', limit: '50' });
-  const url = `${BACKEND_URL}/market-prices?${params.toString()}`;
+  // Deployed builds use the Vercel Function in Mumbai (bom1): data.gov.in
+  // refuses connections from outside India, and a same-origin call avoids CORS.
+  // Local dev uses the Node route, which also runs from an Indian network.
+  const url = import.meta.env.PROD
+    ? '/api/market-prices'
+    : `${BACKEND_URL}/market-prices`;
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 15_000);

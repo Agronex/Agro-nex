@@ -172,8 +172,12 @@ The model returns:
 | `GITHUB_MODELS_ENDPOINT` | GitHub Models endpoint (`https://models.github.ai/inference`) |
 | `ALLOWED_ORIGINS` | Comma-separated CORS origins |
 | `ML_SERVICE_URL` | ML backend URL for `/disease` proxying |
-| `DATA_GOV_API_KEY` | data.gov.in key used by `/market-prices` (server-side only) |
+| `DATA_GOV_API_KEY` | data.gov.in key used by `/market-prices` (server-side only; set it on Vercel — data.gov.in only accepts Indian IPs) |
 | `NODE_ENV` | Production/runtime mode |
+
+The deployed frontend proxies market prices through a Vercel Function pinned to
+`bom1` (Mumbai) because `api.data.gov.in` refuses connections from outside India.
+The Node route remains available for local development and Indian-hosted servers.
 
 ### ML backend
 
