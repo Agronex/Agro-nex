@@ -34,7 +34,14 @@ if (REDIS_URL) {
       logger.info("Redis ready");
       usingRedis = true;
     });
-    logger.info("Redis: connected", { url: REDIS_URL });
+    const safeRedisHost = (() => {
+      try {
+        return new URL(REDIS_URL).host;
+      } catch {
+        return "configured";
+      }
+    })();
+    logger.info("Redis: configured", { host: safeRedisHost });
   } catch (e) {
     logger.warn("Redis init failed, falling back to in-memory", { message: e.message });
     redis = null;

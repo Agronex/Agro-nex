@@ -1,5 +1,5 @@
-# Use Node.js 20 slim as the base image
-FROM node:20-slim
+# Use Node.js 24 slim as the base image
+FROM node:24-slim
 
 # Set working directory
 WORKDIR /app
@@ -10,6 +10,9 @@ RUN npm ci --omit=dev
 
 # Copy the rest of the server code
 COPY . .
+
+# Run as the unprivileged built-in node user
+USER node
 
 # Set production environment
 ENV NODE_ENV=production

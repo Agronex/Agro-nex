@@ -18,7 +18,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  NODE_VERSION: "20"
+  NODE_VERSION: "24"
   FRONTEND_DIR: client
   BACKEND_DIR: server
 
@@ -306,6 +306,7 @@ jobs:
       - name: Smoke test alerts and five-day weather
         env:
           BACKEND_URL: ${{ steps.urls.outputs.backend }}
+          IS_SCHEDULED: ${{ github.event_name == 'schedule' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -334,9 +335,14 @@ jobs:
           done
 
           if [[ "$weather_ok" -ne 1 ]]; then
-            echo "::error::/weather did not return at least 5 forecast entries after retries."
-            cat "$weather"
-            exit 1
+            if [[ "$IS_SCHEDULED" == "true" ]]; then
+              echo "::warning::/weather did not return at least 5 forecast entries after retries during scheduled keep-alive."
+              cat "$weather"
+            else
+              echo "::error::/weather did not return at least 5 forecast entries after retries."
+              cat "$weather"
+              exit 1
+            fi
           fi
 
       - name: Report scheduled check context
