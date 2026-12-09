@@ -43,6 +43,18 @@ coverage/
 firebase.json
 .firebaserc
 
+# Keep security rules and service-account material local; never commit these
+firestore.rules
+storage.rules
+database.rules.json
+.firebase/
+firebase-debug.log
+*service-account*.json
+serviceAccount*.json
+*.pem
+*.key
+*.p12
+
 # Optional: Yarn / package managers
 yarn-error.log
 pnpm-lock.yaml

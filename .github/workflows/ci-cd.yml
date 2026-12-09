@@ -53,15 +53,21 @@ jobs:
           grep -q "npm ci --omit=dev" render.yaml
           grep -q "npm ci --omit=dev" server/Dockerfile
 
-      - name: Validate Firestore security guardrails
+      - name: Keep Firebase rules and local secrets out of git
         shell: bash
         run: |
           set -euo pipefail
-          test -f firestore.rules
-          ! grep -Eq "allow (read|write|read, write): if true" firestore.rules
-          grep -q "request.auth.uid == userId" firestore.rules
-          grep -q "request.resource.data.authorId == request.auth.uid" firestore.rules
-          grep -q "hasOnly.*likes" firestore.rules
+          for path in firestore.rules storage.rules database.rules.json firebase.json .firebaserc; do
+            if git ls-files --error-unmatch "$path" >/dev/null 2>&1; then
+              echo "::error::$path must not be committed. Keep it local and deploy it separately."
+              exit 1
+            fi
+          done
+          if git ls-files | grep -E '(^|/)\.env(\.|$)'; then
+            echo "::error::Environment files must not be committed."
+            exit 1
+          fi
+          git check-ignore -q firestore.rules
 
       - name: Check for committed runtime secrets
         shell: bash

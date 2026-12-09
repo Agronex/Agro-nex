@@ -184,6 +184,16 @@ The model returns:
 | `MAX_IMG_MB` | Max upload size |
 | `ALLOWED_ORIGIN` | Allowed frontend origin |
 
+## Firebase security rules
+
+`firestore.rules` is intentionally kept out of this repository. Keep the rules file in your local checkout or a private rules repository, then deploy it with:
+
+```bash
+firebase deploy --only firestore:rules
+```
+
+Do not commit service-account JSON, `.env` files, or private security rules. The Firebase web config values (API key, project ID, etc.) are public identifiers by design; restrict the API key in Google Cloud Console (HTTP referrers and Firebase APIs) and rely on the deployed Firestore rules for access control.
+
 ## Local development
 
 ```bash
