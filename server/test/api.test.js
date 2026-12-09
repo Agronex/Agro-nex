@@ -4,7 +4,19 @@ import request from "supertest";
 import { redactUrl, redactText } from "../services/lib-fetch.js";
 
 process.env.NODE_ENV = "test";
-const { default: app } = await import("../index.js");
+const { default: app, isAllowedOrigin } = await import("../index.js");
+
+test("CORS allows the deployed Vercel frontend and its previews", () => {
+  assert.equal(isAllowedOrigin("https://agronex1.vercel.app"), true);
+  assert.equal(isAllowedOrigin("https://agro-nex.vercel.app"), true);
+  assert.equal(isAllowedOrigin("https://agronex1-git-main-team.vercel.app"), true);
+});
+
+test("CORS rejects unrelated or look-alike origins", () => {
+  assert.equal(isAllowedOrigin("https://example.com"), false);
+  assert.equal(isAllowedOrigin("https://agronex1.example.com"), false);
+  assert.equal(isAllowedOrigin("http://agronex1.vercel.app"), false);
+});
 
 test("redactUrl hides API keys and tokens", () => {
   const safe = redactUrl("https://example.com/x?apikey=abc123&token=def456&safe=1");

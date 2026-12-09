@@ -34,18 +34,24 @@ app.use(
   })
 );
 
-// ── CORS — allow configured origins plus Vercel preview domains ──────────────
+// ── CORS — allow configured origins plus this project's Vercel deployments ───
 const ALLOWED_ORIGINS = process.env.ALLOWED_ORIGINS
-  ? process.env.ALLOWED_ORIGINS.split(",").map((o) => o.trim())
+  ? process.env.ALLOWED_ORIGINS.split(",").map((o) => o.trim()).filter(Boolean)
   : [];
+
+// The deployed frontend is agronex1.vercel.app. The older agro-nex project
+// name is kept for compatibility. Preview URLs follow <project>-<suffix>.
+const VERCEL_PROJECT_ORIGIN =
+  /^https:\/\/(?:agronex1|agro-nex)(?:-[a-z0-9-]+)?\.vercel\.app$/i;
 
 function isAllowedOrigin(origin) {
   if (!origin) return true;
   if (origin === "http://localhost:5173") return true;
   if (ALLOWED_ORIGINS.includes(origin)) return true;
-  // Allow any Vercel deployment / preview URL unless explicitly overridden
-  return /^https:\/\/agro-nex(-[a-z0-9-]+)?\.vercel\.app$/i.test(origin);
+  return VERCEL_PROJECT_ORIGIN.test(origin);
 }
+
+export { isAllowedOrigin };
 
 app.use(
   cors({
