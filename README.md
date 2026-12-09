@@ -172,6 +172,7 @@ The model returns:
 | `GITHUB_MODELS_ENDPOINT` | GitHub Models endpoint (`https://models.github.ai/inference`) |
 | `ALLOWED_ORIGINS` | Comma-separated CORS origins |
 | `ML_SERVICE_URL` | ML backend URL for `/disease` proxying |
+| `DATA_GOV_API_KEY` | data.gov.in key used by `/market-prices` (server-side only) |
 | `NODE_ENV` | Production/runtime mode |
 
 ### ML backend

@@ -4,6 +4,7 @@
  * Note: Yield prediction uses curated estimates (no live data source exists for India).
  */
 import { CropPrice, YieldPrediction } from '../types';
+import { BACKEND_URL } from '../config/backend';
 
 const PRICE_CACHE_KEY = 'agronex_crop_prices_v1';
 const PRICE_CACHE_TTL = 15 * 60 * 1000; // 15 minutes
@@ -28,13 +29,13 @@ export async function getCropPrices(forceRefresh = false): Promise<CropPrice[]> 
     localStorage.removeItem(PRICE_CACHE_KEY);
   }
 
-  const url =
-    'https://api.data.gov.in/resource/9ef84268-d588-465a-a308-a864a43d0070' +
-    '?api-key=579b464db66ec23bdd000001cdd3946e44ce4aad7209ff7b23ac571b' +
-    '&format=json&limit=50&filters[state]=Tamil%20Nadu';
+  // Proxied through our server so the data.gov.in API key never ships to
+  // browsers, CORS is not needed upstream, and responses are cached for 6h.
+  const params = new URLSearchParams({ state: 'Tamil Nadu', limit: '50' });
+  const url = `${BACKEND_URL}/market-prices?${params.toString()}`;
 
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 10_000);
+  const timeout = setTimeout(() => controller.abort(), 15_000);
 
   try {
     const response = await fetch(url, { signal: controller.signal });

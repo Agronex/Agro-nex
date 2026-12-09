@@ -9,6 +9,7 @@ import chatRoutes from "./routes/chatRoutes.js";
 import weatherRoutes from "./routes/weatherRoutes.js";
 import alertRoutes from "./routes/alertRoutes.js";
 import diseaseRoutes from "./routes/diseaseRoutes.js";
+import marketRoutes from "./routes/marketRoutes.js";
 
 // ── Process-level error handlers — prevent silent crashes ─────────────────────
 process.on("uncaughtException", (err) => {
@@ -106,6 +107,7 @@ app.use("/chat", aiLimiter, chatRoutes);
 app.use("/weather", weatherRoutes);
 app.use("/alerts", alertRoutes);
 app.use("/disease", aiLimiter, diseaseRoutes);
+app.use("/market-prices", marketRoutes);
 
 // ── Health check ─────────────────────────────────────────────────────────────
 app.get("/health", (req, res) => {

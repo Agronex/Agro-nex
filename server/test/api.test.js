@@ -5,6 +5,35 @@ import { redactUrl, redactText } from "../services/lib-fetch.js";
 
 process.env.NODE_ENV = "test";
 const { default: app, isAllowedOrigin } = await import("../index.js");
+const { buildUpstreamUrl, cleanFilter } = await import(
+  "../routes/marketRoutes.js"
+);
+
+test("market prices URL carries the key server-side and encodes filters", () => {
+  const url = buildUpstreamUrl("secret-key", {
+    state: "Tamil Nadu",
+    commodity: "Onion",
+    limit: 25,
+  });
+  const parsed = new URL(url);
+  assert.equal(parsed.origin, "https://api.data.gov.in");
+  assert.equal(parsed.searchParams.get("api-key"), "secret-key");
+  assert.equal(parsed.searchParams.get("format"), "json");
+  assert.equal(parsed.searchParams.get("limit"), "25");
+  assert.equal(parsed.searchParams.get("filters[state]"), "Tamil Nadu");
+  assert.equal(parsed.searchParams.get("filters[commodity]"), "Onion");
+});
+
+test("market filters reject markup and over-long values", () => {
+  assert.equal(cleanFilter("<script>alert(1)</script>"), null);
+  assert.equal(cleanFilter("x".repeat(51)), null);
+  assert.equal(cleanFilter("Tamil Nadu"), "Tamil Nadu");
+});
+
+test("GET /market-prices validates the limit", async () => {
+  const response = await request(app).get("/market-prices?limit=500");
+  assert.equal(response.status, 400);
+});
 
 test("CORS allows the deployed Vercel frontend and its previews", () => {
   assert.equal(isAllowedOrigin("https://agronex1.vercel.app"), true);
