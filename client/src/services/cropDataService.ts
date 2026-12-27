@@ -4,7 +4,6 @@
  * Note: Yield prediction uses curated estimates (no live data source exists for India).
  */
 import { CropPrice, YieldPrediction } from '../types';
-import { BACKEND_URL } from '../config/backend';
 
 const PRICE_CACHE_KEY = 'agronex_crop_prices_v1';
 const PRICE_CACHE_TTL = 15 * 60 * 1000; // 15 minutes
@@ -29,19 +28,11 @@ export async function getCropPrices(forceRefresh = false): Promise<CropPrice[]> 
     localStorage.removeItem(PRICE_CACHE_KEY);
   }
 
-  // Deployed builds use the Vercel Function in Mumbai (bom1): data.gov.in
-  // refuses connections from outside India, and a same-origin call avoids CORS.
-  // Local dev uses the Node route, which also runs from an Indian network.
-  const url = import.meta.env.PROD
-    ? '/api/market-prices'
-    : `${BACKEND_URL}/market-prices`;
-
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 15_000);
 
   try {
-    const response = await fetch(url, { signal: controller.signal });
-    clearTimeout(timeout);
+    const response = await fetch('/api/market-prices', { signal: controller.signal });
 
     if (!response.ok) throw new Error(`Market API error: ${response.status}`);
 
@@ -82,9 +73,10 @@ export async function getCropPrices(forceRefresh = false): Promise<CropPrice[]> 
 
     return sorted;
   } catch (err) {
-    clearTimeout(timeout);
     console.error('[MarketPrices] Fetch failed:', err instanceof Error ? err.message : err);
-    return [];
+    throw new Error('Market prices are temporarily unavailable. Please try again.');
+  } finally {
+    clearTimeout(timeout);
   }
 }
 

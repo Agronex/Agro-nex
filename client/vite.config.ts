@@ -4,6 +4,16 @@ import react from '@vitejs/plugin-react';
 export default defineConfig({
   plugins: [react()],
 
+  // Vite preview inherits this proxy; deployed builds use the Mumbai Vercel Function.
+  server: {
+    proxy: {
+      '^/api/market-prices(?:\\?|$)': {
+        target: 'http://localhost:5000',
+        rewrite: (path) => path.replace(/^\/api/, ''),
+      },
+    },
+  },
+
   build: {
     // Raise the chunk warning threshold (base64 GradCAM images are large)
     chunkSizeWarningLimit: 600,

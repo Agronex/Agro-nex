@@ -1,16 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
-  Bot,
   ChevronDown,
   MessageSquare,
   Plus,
   PencilLine,
   PauseCircle,
   Send,
-  Sparkles,
   Trash2,
-  User,
   X,
 } from "lucide-react";
 import ReactMarkdown from "react-markdown";
@@ -111,12 +108,13 @@ const AIAssistantPopup: React.FC = () => {
   const [loadingThreads, setLoadingThreads] = useState(true);
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [sending, setSending] = useState(false);
-  const [streamingText, setStreamingText] = useState("");
   const [editingTitle, setEditingTitle] = useState(false);
   const [threadTitleDraft, setThreadTitleDraft] = useState("");
   const [threadMenuOpen, setThreadMenuOpen] = useState(false);
-  const [status, setStatus] = useState<string>("Ready");
+  const [chatError, setChatError] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const launcherRef = useRef<HTMLButtonElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
   const currentThread = useMemo(
@@ -132,7 +130,12 @@ const AIAssistantPopup: React.FC = () => {
 
   useEffect(() => {
     scrollToBottom();
-  }, [messages, streamingText, scrollToBottom]);
+  }, [messages, open, scrollToBottom]);
+
+  useEffect(() => {
+    if (open) dialogRef.current?.focus();
+    else if (dialogRef.current) launcherRef.current?.focus();
+  }, [open]);
 
   useEffect(() => {
     if (!user) return;
@@ -171,7 +174,7 @@ const AIAssistantPopup: React.FC = () => {
     hydrate()
       .catch((error) => {
         console.error("Failed to load chat threads:", error);
-        setStatus("Chat unavailable");
+        setChatError("Could not load conversations.");
       })
       .finally(() => {
         if (!cancelled) setLoadingThreads(false);
@@ -270,7 +273,7 @@ const AIAssistantPopup: React.FC = () => {
       setActiveThreadId(threadId);
       setEditingTitle(false);
       setThreadMenuOpen(false);
-      setStatus("Loading thread");
+      setChatError(null);
     },
     [activeThreadId],
   );
@@ -360,11 +363,9 @@ const AIAssistantPopup: React.FC = () => {
 
       const data = await response.json();
       const reply = normalizeText(data.reply ?? "I couldn't generate a response.");
-      setStreamingText("");
       await persistAssistantResponse(threadId, reply);
-      setStatus(data.model ? `Answered via ${data.model}` : "Answered");
     },
-    [buildConversation, persistAssistantResponse, settings.ai.maxTokens, settings.ai.temperature],
+    [buildConversation, persistAssistantResponse, settings.ai.maxTokens, settings.ai.practicalBias, settings.ai.responseLength, settings.ai.temperature, settings.ai.tone],
   );
 
   const sendStreaming = useCallback(
@@ -412,7 +413,6 @@ const AIAssistantPopup: React.FC = () => {
           response,
           (token) => {
             assistantText += token;
-            setStreamingText(assistantText);
             setMessages((prev) =>
               prev.map((message) =>
                 message.id === pendingId ? { ...message, content: assistantText } : message,
@@ -423,13 +423,11 @@ const AIAssistantPopup: React.FC = () => {
         );
 
         await persistAssistantResponse(threadId, assistantText);
-        setStreamingText("");
-        setStatus("Streaming complete");
       } finally {
         window.clearTimeout(timeoutId);
       }
     },
-    [buildConversation, persistAssistantResponse, settings.ai.maxTokens, settings.ai.temperature],
+    [buildConversation, persistAssistantResponse, settings.ai.maxTokens, settings.ai.practicalBias, settings.ai.responseLength, settings.ai.temperature, settings.ai.tone],
   );
 
   const sendMessage = useCallback(
@@ -438,7 +436,7 @@ const AIAssistantPopup: React.FC = () => {
       if (!trimmed || sending || !user || !activeThreadId) return;
 
       setSending(true);
-      setStatus(settings.ai.streamingEnabled ? "Streaming" : "Thinking");
+      setChatError(null);
 
       const userMessage: DisplayMessage = {
         id: `user-${Date.now()}`,
@@ -474,7 +472,7 @@ const AIAssistantPopup: React.FC = () => {
         }
       } catch (error) {
         console.error("Chat send error:", error);
-        setStatus(error instanceof Error ? error.message : "Chat failed");
+        setChatError(error instanceof Error ? error.message : "Could not send your message.");
         setMessages((prev) => prev.filter((message) => message.id !== "pending-assistant"));
       } finally {
         abortRef.current = null;
@@ -500,276 +498,229 @@ const AIAssistantPopup: React.FC = () => {
     abortRef.current?.abort();
     abortRef.current = null;
     setSending(false);
-    setStatus("Streaming stopped");
   }, []);
 
-  const quickQs = [
-    "Best crop for this season?",
-    "Should I irrigate today?",
-    "Tips for pest control",
-    "Fertilizer advice",
-  ];
-
   return (
-    <div className="fixed bottom-4 right-4 z-50 flex flex-col items-end">
+    <div className="fixed bottom-4 right-4 z-50">
       <AnimatePresence>
         {open && (
           <motion.div
             key="overlay"
             initial={{ opacity: 0 }}
-            animate={{ opacity: 0.35 }}
+            animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="fixed inset-0 bg-gray-900/70 backdrop-blur-sm"
+            transition={{ duration: 0.15 }}
+            aria-hidden="true"
+            className="fixed inset-0 bg-slate-950/30"
             onClick={() => setOpen(false)}
           />
         )}
-      </AnimatePresence>
-
-      <AnimatePresence>
         {open && (
           <motion.div
             key="chatbox"
-            initial={{ opacity: 0, y: 24, scale: 0.98 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 24, scale: 0.98 }}
-            transition={{ duration: 0.25 }}
-            className="fixed bottom-0 left-0 right-0 md:bottom-6 md:left-auto md:right-6 w-full md:w-[460px] h-[640px] max-h-[92vh] bg-white shadow-2xl rounded-t-3xl md:rounded-3xl flex flex-col overflow-hidden border border-gray-200"
+            initial={{ opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 8 }}
+            transition={{ duration: 0.15, ease: "easeOut" }}
+            ref={dialogRef}
+            role="dialog"
+            aria-labelledby="farm-chat-title"
+            tabIndex={-1}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") {
+                if (threadMenuOpen) setThreadMenuOpen(false);
+                else if (editingTitle) setEditingTitle(false);
+                else setOpen(false);
+              }
+            }}
+            className="fixed inset-x-0 bottom-0 flex h-[40rem] max-h-[92dvh] flex-col overflow-hidden rounded-t-2xl border border-slate-200 bg-white text-slate-900 shadow-xl dark:border-slate-700 dark:text-slate-100 sm:bottom-6 sm:left-auto sm:right-6 sm:w-[28rem] sm:rounded-2xl"
           >
-            <div className="relative overflow-hidden bg-gradient-to-br from-green-600 via-emerald-600 to-sky-600 text-white p-4">
-              <div className="absolute inset-0 bg-[radial-gradient(circle_at_top_right,rgba(255,255,255,0.28),transparent_32%),radial-gradient(circle_at_bottom_left,rgba(255,255,255,0.16),transparent_28%)]" />
-              <div className="relative flex items-start justify-between gap-3">
-                <div className="flex items-start gap-3 min-w-0">
-                  <motion.div
-                    animate={{ y: [0, -4, 0] }}
-                    transition={{ duration: 3, repeat: Number.POSITIVE_INFINITY, ease: "easeInOut" }}
-                    className="w-11 h-11 rounded-2xl bg-white/15 backdrop-blur flex items-center justify-center shrink-0"
+            <header className="flex shrink-0 items-center justify-between border-b border-slate-200 px-4 py-2 dark:border-slate-700">
+              <h2 id="farm-chat-title" className="text-base font-semibold">AI Farming Assistant</h2>
+              <button
+                type="button"
+                onClick={() => setOpen(false)}
+                aria-label="Close chat"
+                className="grid size-11 place-items-center rounded-lg text-slate-600 hover:bg-slate-100 focus-visible:ring-2 focus-visible:ring-green-600 dark:text-slate-300 dark:hover:bg-slate-700"
+              >
+                <X className="size-4" aria-hidden="true" />
+              </button>
+            </header>
+
+            <div className="relative z-10 flex shrink-0 items-center gap-2 border-b border-slate-200 px-4 py-2 dark:border-slate-700">
+              {editingTitle ? (
+                <form className="flex min-w-0 flex-1 items-center gap-2" onSubmit={(event) => {
+                  event.preventDefault();
+                  void handleRenameThread();
+                }}>
+                  <input
+                    value={threadTitleDraft}
+                    onChange={(event) => setThreadTitleDraft(event.target.value)}
+                    aria-label="Conversation title"
+                    className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-green-600 dark:border-slate-600"
+                  />
+                  <button type="submit" className="rounded-lg px-3 py-2 text-sm font-medium text-green-800 hover:bg-green-50 dark:text-green-300 dark:hover:bg-slate-700">
+                    Save
+                  </button>
+                  <button type="button" onClick={() => setEditingTitle(false)} className="rounded-lg px-2 py-2 text-sm text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-700">
+                    Cancel
+                  </button>
+                </form>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setThreadMenuOpen((value) => !value)}
+                    aria-label="Conversations"
+                    aria-expanded={threadMenuOpen}
+                    className="flex min-h-10 min-w-0 items-center gap-2 rounded-lg px-2 text-left text-sm font-medium hover:bg-slate-100 dark:hover:bg-slate-700"
                   >
-                    <Bot className="w-5 h-5" />
-                  </motion.div>
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <h3 className="text-base font-semibold">AI Farming Assistant</h3>
-                      <span className="rounded-full bg-white/15 px-2 py-0.5 text-[11px]">Live</span>
-                    </div>
-                    <p className="text-xs text-white/80 mt-1">
-                      {settings.ai.streamingEnabled ? "Streaming replies enabled" : "Fast reply mode"}
-                    </p>
-                  </div>
-                </div>
-                <button
-                  onClick={() => setOpen(false)}
-                  aria-label="Close chat"
-                  className="p-2 rounded-xl hover:bg-white/10 min-h-10 min-w-10 flex items-center justify-center"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-
-              <div className="relative mt-4 flex items-center gap-2">
-                <button
-                  onClick={() => setThreadMenuOpen((value) => !value)}
-                  className="inline-flex items-center gap-2 rounded-2xl bg-white/15 px-3 py-2 text-sm backdrop-blur hover:bg-white/20 min-w-0"
-                >
-                  <MessageSquare className="h-4 w-4 shrink-0" />
-                  <span className="truncate max-w-[180px]">{currentThread?.title || "Conversation"}</span>
-                  <ChevronDown className="h-4 w-4 shrink-0" />
-                </button>
-                <button
-                  onClick={handleCreateThread}
-                  className="inline-flex items-center gap-1 rounded-2xl bg-white/15 px-3 py-2 text-sm backdrop-blur hover:bg-white/20"
-                >
-                  <Plus className="h-4 w-4" />
-                  New
-                </button>
-                <div className="ml-auto text-[11px] text-white/75">{status}</div>
-              </div>
-
-              <AnimatePresence>
-                {threadMenuOpen && (
-                  <motion.div
-                    initial={{ opacity: 0, y: -8 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0, y: -8 }}
-                    className="absolute left-4 right-4 top-[88px] z-20 rounded-2xl border border-white/20 bg-white text-gray-800 shadow-2xl backdrop-blur"
-                  >
-                    <div className="p-3 border-b border-gray-100 flex items-center justify-between">
-                      <span className="text-sm font-semibold">Threads</span>
-                      <span className="text-xs text-gray-500">{threads.length}/20</span>
-                    </div>
-                    <div className="max-h-56 overflow-y-auto">
-                      {loadingThreads ? (
-                        <div className="p-4 text-sm text-gray-500">Loading threads…</div>
-                      ) : threads.length === 0 ? (
-                        <div className="p-4 text-sm text-gray-500">No threads yet.</div>
-                      ) : (
-                        threads.map((thread) => (
-                          <div
-                            key={thread.id}
-                            className={`flex items-center gap-2 px-3 py-2 border-b last:border-b-0 ${thread.id === activeThreadId ? "bg-green-50" : "bg-white"}`}
-                          >
-                            <button
-                              onClick={() => handleThreadSelect(thread.id)}
-                              className="flex-1 text-left min-w-0"
-                            >
-                              <div className="text-sm font-medium truncate">{thread.title}</div>
-                              <div className="text-xs text-gray-500 truncate">{thread.lastMessagePreview || "No messages yet"}</div>
-                            </button>
-                            <button
-                              onClick={() => handleDeleteThread(thread.id)}
-                              className="p-2 rounded-lg hover:bg-red-50 text-red-500"
-                              aria-label={`Delete ${thread.title}`}
-                            >
-                              <Trash2 className="h-4 w-4" />
-                            </button>
-                          </div>
-                        ))
-                      )}
-                    </div>
-                  </motion.div>
-                )}
-              </AnimatePresence>
-            </div>
-
-            <div className="border-b border-gray-200 bg-gray-50 px-4 py-3">
-              <div className="flex items-center justify-between gap-3">
-                <div className="min-w-0 flex-1">
-                  {editingTitle ? (
-                    <div className="flex items-center gap-2">
-                      <input
-                        value={threadTitleDraft}
-                        onChange={(e) => setThreadTitleDraft(e.target.value)}
-                        className="w-full rounded-xl border border-gray-200 bg-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-green-500"
-                      />
-                      <button onClick={handleRenameThread} className="rounded-xl bg-green-600 px-3 py-2 text-sm text-white">
-                        Save
-                      </button>
-                    </div>
-                  ) : (
+                    <span className="truncate">{currentThread?.title || "Conversation"}</span>
+                    <ChevronDown className="size-4 shrink-0 text-slate-500 dark:text-slate-400" aria-hidden="true" />
+                  </button>
+                  {currentThread && (
                     <button
-                      onClick={() => setEditingTitle(true)}
-                      className="flex items-center gap-2 text-left text-sm font-semibold text-gray-800 hover:text-green-700"
+                      type="button"
+                      onClick={() => {
+                        setThreadMenuOpen(false);
+                        setEditingTitle(true);
+                      }}
+                      aria-label="Rename conversation"
+                      className="grid size-10 shrink-0 place-items-center rounded-lg text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-700"
                     >
-                      <span className="truncate">{currentThread?.title || "New conversation"}</span>
-                      <PencilLine className="h-4 w-4 shrink-0" />
+                      <PencilLine className="size-4" aria-hidden="true" />
                     </button>
                   )}
-                </div>
-                {sending && (
                   <button
-                    onClick={stopStreaming}
-                    className="inline-flex items-center gap-1 rounded-xl border border-gray-200 bg-white px-3 py-2 text-xs text-gray-700 hover:bg-gray-50"
+                    type="button"
+                    onClick={handleCreateThread}
+                    aria-label="New conversation"
+                    className="ml-auto flex min-h-10 shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 px-3 text-sm font-medium hover:bg-slate-100 dark:border-slate-600 dark:hover:bg-slate-700"
                   >
-                    <PauseCircle className="h-4 w-4" />
-                    Stop
+                    <Plus className="size-4" aria-hidden="true" />
+                    New
                   </button>
-                )}
-              </div>
-            </div>
+                </>
+              )}
 
-            <div ref={containerRef} className="flex-1 overflow-y-auto bg-[radial-gradient(circle_at_top,rgba(16,185,129,0.08),transparent_28%),linear-gradient(to_bottom,white,#f8fafc)] px-4 py-4 space-y-4">
-              {loadingMessages ? (
-                <div className="flex h-full items-center justify-center text-sm text-gray-500">
-                  Loading conversation…
-                </div>
-              ) : messages.length === 0 ? (
-                <motion.div
-                  initial={{ opacity: 0, scale: 0.98 }}
-                  animate={{ opacity: 1, scale: 1 }}
-                  className="flex h-full flex-col items-center justify-center text-center px-6 py-8"
-                >
-                  <div className="relative mb-5">
-                    <div className="absolute inset-0 rounded-full bg-green-200/40 blur-xl" />
-                    <div className="relative flex h-16 w-16 items-center justify-center rounded-3xl bg-white shadow-lg border border-green-100">
-                      <Sparkles className="h-7 w-7 text-green-600" />
-                    </div>
+              {threadMenuOpen && (
+                <div className="absolute inset-x-4 top-full mt-1 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-lg dark:border-slate-600">
+                  <div className="border-b border-slate-200 px-4 py-3 text-sm font-semibold dark:border-slate-700">Conversations</div>
+                  <div className="max-h-56 overflow-y-auto">
+                    {loadingThreads ? (
+                      <p className="px-4 py-3 text-sm text-slate-600 dark:text-slate-300">Loading conversations…</p>
+                    ) : threads.length === 0 ? (
+                      <p className="px-4 py-3 text-sm text-slate-600 dark:text-slate-300">No saved conversations</p>
+                    ) : (
+                      threads.map((thread) => (
+                        <div
+                          key={thread.id}
+                          className={`flex items-center gap-2 border-b border-slate-200 px-4 py-2 last:border-b-0 dark:border-slate-700 ${thread.id === activeThreadId ? "bg-slate-100 dark:bg-slate-700" : ""}`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setThreadMenuOpen(false);
+                              void handleThreadSelect(thread.id);
+                            }}
+                            aria-current={thread.id === activeThreadId ? "true" : undefined}
+                            className="min-w-0 flex-1 rounded text-left"
+                          >
+                            <span className="block truncate text-sm font-medium">{thread.title}</span>
+                            {thread.lastMessagePreview && (
+                              <span className="block truncate text-xs text-slate-600 dark:text-slate-300">{thread.lastMessagePreview}</span>
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteThread(thread.id)}
+                            className="grid size-10 shrink-0 place-items-center rounded-lg text-slate-600 hover:bg-red-50 hover:text-red-700 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-red-300"
+                            aria-label={`Delete ${thread.title}`}
+                          >
+                            <Trash2 className="size-4" aria-hidden="true" />
+                          </button>
+                        </div>
+                      ))
+                    )}
                   </div>
-                  <h4 className="text-lg font-semibold text-gray-800">Ask anything about your farm</h4>
-                  <p className="mt-2 max-w-xs text-sm text-gray-500">
-                    Get practical crop, weather, irrigation, and disease advice in a clean conversation flow.
-                  </p>
-                </motion.div>
-              ) : (
-                <AnimatePresence initial={false}>
-                  {messages.map((message) => (
-                    <motion.div
-                      key={message.id}
-                      initial={{ opacity: 0, y: 10 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      exit={{ opacity: 0, y: 10 }}
-                      className={`flex items-end gap-2 ${message.role === "user" ? "justify-end" : "justify-start"}`}
-                    >
-                      {message.role === "assistant" && (
-                        <div className="flex h-8 w-8 items-center justify-center rounded-full bg-green-100 text-green-700 shrink-0">
-                          <Bot className="h-4 w-4" />
-                        </div>
-                      )}
-                      <div
-                        className={`max-w-[82%] rounded-3xl px-4 py-3 text-sm shadow-sm ${
-                          message.role === "user"
-                            ? "bg-green-600 text-white"
-                            : "bg-white text-gray-800 border border-gray-200"
-                        }`}
-                      >
-                        {message.role === "assistant" ? (
-                          <div className="prose prose-sm max-w-none prose-headings:mb-2 prose-headings:mt-4 prose-p:my-2 prose-ul:my-2 prose-ol:my-2 prose-li:my-0 prose-a:text-green-700 prose-strong:text-gray-900">
-                            <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeSanitize]}>
-                              {message.content || (message.pending ? "…" : "")}
-                            </ReactMarkdown>
-                          </div>
-                        ) : (
-                          <p className="whitespace-pre-wrap leading-relaxed">{message.content}</p>
-                        )}
-                        <div className={`mt-2 text-[10px] ${message.role === "user" ? "text-white/70" : "text-gray-400"}`}>
-                          {new Date(message.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
-                          {message.pending ? " · streaming…" : ""}
-                        </div>
-                      </div>
-                      {message.role === "user" && (
-                        <div className="flex h-8 w-8 items-center justify-center rounded-full bg-gray-900 text-white shrink-0">
-                          <User className="h-4 w-4" />
-                        </div>
-                      )}
-                    </motion.div>
-                  ))}
-                </AnimatePresence>
+                </div>
               )}
             </div>
 
-            <div className="border-t border-gray-200 bg-white p-4">
-              <div className="grid grid-cols-2 gap-2 mb-3">
-                {quickQs.map((question) => (
-                  <button
-                    key={question}
-                    onClick={() => sendMessage(question)}
-                    disabled={sending}
-                    className="rounded-2xl border border-gray-200 bg-gray-50 px-3 py-2 text-left text-xs text-gray-700 hover:bg-green-50 hover:border-green-200 disabled:opacity-60"
-                  >
-                    {question}
-                  </button>
-                ))}
-              </div>
+            <div ref={containerRef} className="min-h-0 flex-1 space-y-3 overflow-y-auto bg-slate-50 px-4 py-4 dark:bg-slate-900">
+              {loadingMessages ? (
+                <p role="status" className="py-6 text-center text-sm text-slate-600 dark:text-slate-300">Loading conversation…</p>
+              ) : messages.length === 0 ? (
+                <div className="flex h-full flex-col items-center justify-center px-4 text-center">
+                  <h3 className="text-base font-semibold">What are you working on?</h3>
+                  <p className="mt-1 max-w-64 text-sm leading-relaxed text-slate-600 dark:text-slate-300">
+                    Ask about a crop, irrigation, or symptoms you’ve spotted in the field.
+                  </p>
+                </div>
+              ) : (
+                messages.map((message) => (
+                  <div key={message.id} className={`flex ${message.role === "user" ? "justify-end" : "justify-start"}`}>
+                    <div
+                      className={`min-w-0 max-w-[90%] break-words rounded-xl px-3 py-2 text-sm leading-relaxed ${
+                        message.role === "user"
+                          ? "bg-green-800 text-white"
+                          : "border border-slate-200 bg-white dark:border-slate-700"
+                      }`}
+                    >
+                      {message.role === "assistant" ? (
+                        <div className="overflow-x-auto [&_a]:underline [&_code]:break-all [&_ol]:list-decimal [&_p+p]:mt-2 [&_ul]:list-disc [&_ol]:pl-5 [&_ul]:pl-5">
+                          <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeSanitize]}>
+                            {message.content || (message.pending ? "…" : "")}
+                          </ReactMarkdown>
+                        </div>
+                      ) : (
+                        <p className="whitespace-pre-wrap">{message.content}</p>
+                      )}
+                      <div className={`mt-1 text-xs tabular-nums ${message.role === "user" ? "text-green-100" : "text-slate-600 dark:text-slate-300"}`}>
+                        {new Date(message.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                      </div>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
 
+            <div className="shrink-0 border-t border-slate-200 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] dark:border-slate-700">
+              {chatError && (
+                <p role="alert" className="mb-2 break-words text-sm text-red-700 dark:text-red-300">{chatError}</p>
+              )}
+              {sending && (
+                <div className="mb-2 flex items-center justify-between gap-2 text-sm text-slate-600 dark:text-slate-300">
+                  <span role="status">Preparing reply…</span>
+                  <button type="button" onClick={stopStreaming} className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 hover:bg-slate-100 dark:hover:bg-slate-700">
+                    <PauseCircle className="size-4" aria-hidden="true" />
+                    Stop
+                  </button>
+                </div>
+              )}
               <div className="flex items-end gap-2">
                 <textarea
                   value={inputMessage}
-                  onChange={(e) => setInputMessage(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.shiftKey) {
-                      e.preventDefault();
-                      if (!sending) sendMessage();
+                  onChange={(event) => setInputMessage(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                      event.preventDefault();
+                      if (!sending) void sendMessage();
                     }
                   }}
-                  placeholder="Ask about crops, weather, or pests..."
-                  rows={1}
-                  className="min-h-[52px] flex-1 resize-none rounded-2xl border border-gray-200 px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-green-500"
+                  aria-label="Message"
+                  placeholder="Write a message"
+                  rows={2}
+                  className="min-w-0 flex-1 resize-none rounded-lg border border-slate-200 bg-white px-3 py-2 text-base focus-visible:ring-2 focus-visible:ring-green-600 dark:border-slate-600 sm:text-sm"
                 />
                 <button
-                  onClick={() => sendMessage()}
+                  type="button"
+                  onClick={() => void sendMessage()}
                   disabled={sending || !inputMessage.trim()}
                   aria-label="Send message"
-                  className="inline-flex h-[52px] w-[52px] items-center justify-center rounded-2xl bg-green-600 text-white shadow-lg hover:bg-green-700 disabled:opacity-60"
+                  className="grid size-11 shrink-0 place-items-center rounded-lg bg-green-800 text-white hover:bg-green-900 focus-visible:ring-2 focus-visible:ring-green-600 disabled:cursor-not-allowed disabled:opacity-50"
                 >
-                  <Send className="h-5 w-5" />
+                  <Send className="size-4" aria-hidden="true" />
                 </button>
               </div>
             </div>
@@ -777,18 +728,17 @@ const AIAssistantPopup: React.FC = () => {
         )}
       </AnimatePresence>
 
-      <button
-        onClick={() => setOpen((value) => !value)}
-        aria-label={open ? "Close chat" : "Open chat"}
-        className="relative h-14 w-14 rounded-full bg-gradient-to-br from-green-600 to-emerald-600 text-white shadow-2xl shadow-green-500/30 flex items-center justify-center hover:scale-105 transition-transform"
-      >
-        <motion.div
-          animate={{ rotate: open ? 90 : 0 }}
-          transition={{ duration: 0.2 }}
+      {!open && (
+        <button
+          ref={launcherRef}
+          type="button"
+          onClick={() => setOpen(true)}
+          aria-label="Open chat"
+          className="grid size-12 place-items-center rounded-full bg-green-800 text-white shadow-md hover:bg-green-900 focus-visible:ring-2 focus-visible:ring-green-600"
         >
-          {open ? <X className="h-5 w-5" /> : <MessageSquare className="h-5 w-5" />}
-        </motion.div>
-      </button>
+          <MessageSquare className="size-5" aria-hidden="true" />
+        </button>
+      )}
     </div>
   );
 };
