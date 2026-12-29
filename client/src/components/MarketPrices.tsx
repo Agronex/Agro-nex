@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { TrendingUp, TrendingDown, Minus, RefreshCw, AlertTriangle, ShoppingCart } from 'lucide-react';
+import { RefreshCw, AlertTriangle, ShoppingCart } from 'lucide-react';
 import { CropPrice } from '../types';
 import { getCropPrices } from '../services/cropDataService';
 import LoadingSpinner from './LoadingSpinner';
@@ -36,18 +36,6 @@ const MarketPrices: React.FC = () => {
   useEffect(() => {
     fetchPrices();
   }, []);
-
-  const getTrendIcon = (change: number) => {
-    if (change > 0) return <TrendingUp className="w-4 h-4 text-green-600" />;
-    if (change < 0) return <TrendingDown className="w-4 h-4 text-red-600" />;
-    return <Minus className="w-4 h-4 text-gray-500" />;
-  };
-
-  const getTrendColor = (change: number) => {
-    if (change > 0) return 'text-green-600 bg-green-50';
-    if (change < 0) return 'text-red-600 bg-red-50';
-    return 'text-gray-600 bg-gray-50';
-  };
 
   if (loading) {
     return (
@@ -99,7 +87,7 @@ const MarketPrices: React.FC = () => {
       <div className="flex flex-col md:flex-row md:items-center md:justify-between mb-6 gap-4">
          <div>
            <h3 className="text-lg md:text-xl font-bold text-gray-800">Market Prices</h3>
-           <p className="text-xs md:text-sm text-gray-600">Real-time crop prices</p>
+           <p className="text-xs md:text-sm text-gray-600">Tamil Nadu market reports from data.gov.in. Prices may be delayed.</p>
          </div>
          <button
            onClick={() => fetchPrices(true)}
@@ -126,12 +114,7 @@ const MarketPrices: React.FC = () => {
                    </span>
                    <span className="text-xs text-gray-500">/{crop.unit.split('/')[1]}</span>
                  </div>
-                 <div className={`inline-flex items-center space-x-1 px-2 py-1 rounded-full text-xs font-medium ${getTrendColor(crop.change)}`}>
-                   {getTrendIcon(crop.change)}
-                   <span>
-                     Modal: {crop.modalPrice.toLocaleString()}
-                   </span>
-                 </div>
+                 <span className="text-xs text-gray-600">Modal price</span>
                </div>
              </div>
               
@@ -145,30 +128,15 @@ const MarketPrices: React.FC = () => {
                </div>
              </div>
 
-             {/* Previous Price */}
-             <div className="mt-2 pt-2 border-t border-gray-100">
-               <span className="text-xs text-gray-500">
-                 Previous: {crop.previousPrice.toLocaleString()} {crop.unit.split('/')[0]}/{crop.unit.split('/')[1]}
-               </span>
-             </div>
+             {crop.arrivalDate && <p className="mt-2 text-xs text-gray-500">Arrival date: {crop.arrivalDate}</p>}
            </div>
          ))}
-       </div>
-
-       {/* Market Insights */}
-       <div className="mt-6 p-3 md:p-4 bg-gradient-to-r from-blue-50 to-green-50 rounded-lg border border-gray-200">
-         <h4 className="font-semibold text-sm md:text-base text-gray-800 mb-2">Market Insights</h4>
-         <div className="space-y-2 text-xs md:text-sm text-gray-700">
-           <p>• Tomato prices are trending upward due to seasonal demand</p>
-           <p>• Wheat remains stable with slight positive momentum</p>
-           <p>• Consider selling onions as prices may decline further</p>
-         </div>
        </div>
 
        {/* Last Updated */}
        <div className="mt-4 text-center">
          <p className="text-xs text-gray-500">
-           Last updated: {getTimeAgo(lastUpdated)}
+           Loaded: {getTimeAgo(lastUpdated)}
          </p>
        </div>
      </div>

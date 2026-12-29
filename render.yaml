@@ -1,7 +1,7 @@
 services:
   - type: web
     name: agronex-backend
-    env: node
+    runtime: node
     region: oregon
     plan: free
     rootDir: server
@@ -13,12 +13,12 @@ services:
         value: production
       - key: ML_SERVICE_URL
         sync: false
+      - key: ML_SERVICE_TOKEN
+        sync: false
       # Comma-separated list of allowed CORS origins.
       # Set this after deploying agronex-frontend to your Vercel URL:
-      # - key: ALLOWED_ORIGINS
-      #   value: https://your-app.vercel.app
-      # Secrets — set these manually in the Render dashboard (do NOT commit):
-      # - key: GITHUB_TOKEN
-      #   sync: false
-      # - key: TOMORROW_KEY
-      #   sync: false
+      - key: ALLOWED_ORIGINS
+        sync: false
+      - key: GITHUB_TOKEN
+        sync: false
+      # Optional: set TOMORROW_KEY and REDIS_URL in the Render dashboard.

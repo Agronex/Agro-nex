@@ -1,7 +1,8 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import { useAuth } from '../contexts/AuthContext';
+import { useUserSettings } from '../contexts/UserSettingsContext';
 import { TrendingUp, Droplets, AlertTriangle, Sprout, Camera, CloudSun, DollarSign, BookOpen } from 'lucide-react';
 import { WeatherData, Alert, CropRecord } from '../types';
-import LoadingSpinner from './LoadingSpinner';
 import { getWeatherData } from '../services/weatherService';
 import { getIrrigationAdvice, getRainDetails } from '../utils/irrigationUtils';
 import { getTimeAgo } from '../utils/timeUtils';
@@ -9,6 +10,8 @@ import Button from './Button';
 import Card from './Card';
 import QuickStatCard from './QuickStatCard';
 import { getRecentActivity, ActivityEvent, timeAgo } from '../utils/activityStore';
+import { collection, getCountFromServer, query, where } from 'firebase/firestore';
+import { db } from '../firebase';
 
 interface DashboardProps {
   onNavigate: (view: string) => void;
@@ -23,11 +26,15 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate, alerts }) => {
   const [recentActivity, setRecentActivity] = useState<ActivityEvent[]>([]);
   const [activeCrops, setActiveCrops] = useState(0);
 
-  const fetchData = async () => {
+  const { user } = useAuth();
+  const { settings } = useUserSettings();
+  const { latitude, longitude } = settings.weather;
+  const fetchData = useCallback(async () => {
+    if (!user) return;
     setLoading(true);
     setError(null);
     try {
-      const weatherData = await getWeatherData();
+      const weatherData = await getWeatherData(user.uid, latitude ?? undefined, longitude ?? undefined);
       setWeather(weatherData);
       setLastUpdated(new Date());
     } catch (err) {
@@ -37,46 +44,35 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate, alerts }) => {
     } finally {
       setLoading(false);
     }
-  };
+  }, [user, latitude, longitude]);
 
-  // Load real data from localStorage
   useEffect(() => {
     fetchData();
-
-    // Read active crop count from Farm Logbook localStorage
-    try {
-      const raw = localStorage.getItem(`farm-records-${localStorage.getItem('agronex_user_uid') || 'guest'}`) ||
-        localStorage.getItem('farm-records');
-      if (raw) {
-        const records: CropRecord[] = JSON.parse(raw);
-        const active = records.filter(r => r.status === 'growing' || r.status === 'planted').length;
-        setActiveCrops(active);
-      }
-    } catch {
-      setActiveCrops(0);
-    }
-
-    // Read recent activity
-    setRecentActivity(getRecentActivity().slice(0, 5));
-  }, []);
+    const interval = window.setInterval(fetchData, settings.weather.refreshMinutes * 60_000);
+    return () => window.clearInterval(interval);
+  }, [fetchData, settings.weather.refreshMinutes]);
 
   // Re-read activity when window regains focus (user may have added records)
   useEffect(() => {
-    const handleFocus = () => {
-      setRecentActivity(getRecentActivity().slice(0, 5));
+    if (!user) return;
+    let cancelled = false;
+    const handleFocus = async () => {
+      setRecentActivity(getRecentActivity(user.uid).slice(0, 5));
       try {
-        const raw = localStorage.getItem(`farm-records-${localStorage.getItem('agronex_user_uid') || 'guest'}`) ||
-          localStorage.getItem('farm-records');
-        if (raw) {
-          const records: CropRecord[] = JSON.parse(raw);
-          const active = records.filter(r => r.status === 'growing' || r.status === 'planted').length;
-          setActiveCrops(active);
-        }
-      } catch { /* ignore */ }
+        const crops = collection(db, 'users', user.uid, 'cropRecords');
+        const result = await getCountFromServer(query(crops, where('status', 'in', ['growing', 'planted'])));
+        if (!cancelled) setActiveCrops(result.data().count);
+      } catch {
+        try {
+          const records: CropRecord[] = JSON.parse(localStorage.getItem(`farm-records-${user.uid}`) || '[]');
+          if (!cancelled) setActiveCrops(records.filter(r => r.status === 'growing' || r.status === 'planted').length);
+        } catch { if (!cancelled) setActiveCrops(0); }
+      }
     };
+    handleFocus();
     window.addEventListener('focus', handleFocus);
-    return () => window.removeEventListener('focus', handleFocus);
-  }, []);
+    return () => { cancelled = true; window.removeEventListener('focus', handleFocus); };
+  }, [user]);
 
   const criticalAlerts = useMemo(
     () => alerts.filter(alert => alert.severity === 'critical' && !alert.read),
@@ -90,14 +86,6 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate, alerts }) => {
     logbook_delete: 'bg-red-500',
     weather_check: 'bg-purple-500',
   };
-
-  if (loading) {
-    return (
-      <div className="flex items-center justify-center h-96">
-        <LoadingSpinner size="lg" />
-      </div>
-    );
-  }
 
   return (
     <div className="space-y-4 sm:space-y-6">
@@ -129,8 +117,11 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate, alerts }) => {
       ) : (
         <div className="flex flex-col items-center justify-center p-6 text-center bg-white rounded-lg border border-gray-200">
           <AlertTriangle className="w-10 h-10 text-gray-300 mb-2" />
-          <p className="text-gray-600 font-medium text-sm">No critical alerts</p>
-          <p className="text-gray-400 text-xs">Your farm is looking good!</p>
+          <p className="text-gray-600 font-medium text-sm">
+            {!settings.notifications.enabled ? 'Alerts disabled' :
+              alerts.find(a => a.id === 'unavailable' || a.title === 'Enable Location')?.title ??
+              (alerts.length ? 'No critical alerts' : 'No alerts available')}
+          </p>
         </div>
       )}
 
@@ -141,13 +132,18 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate, alerts }) => {
         </div>
       )}
 
+      {weather?.fallbackLocation && <p className="text-sm text-yellow-900">
+        Device location unavailable. Weather uses fallback coordinates: {weather.fallbackLocation}.
+      </p>}
       {/* Quick Stats */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-6">
         <QuickStatCard
           label="Temperature"
-          value={`${weather?.temperature ?? '--'}°C`}
+          value={settings.weather.units === 'imperial'
+            ? `${weather ? Math.round(weather.temperature * 9 / 5 + 32) : '--'}°F`
+            : `${weather?.temperature ?? '--'}°C`}
           icon={<TrendingUp className="w-5 h-5 sm:w-6 sm:h-6 text-orange-600" />}
-          change="Live weather"
+          change={loading ? 'Loading weather' : error ? 'Unavailable' : 'Current weather'}
         />
         <QuickStatCard
           label="Humidity"
@@ -183,9 +179,9 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate, alerts }) => {
           <div className="bg-blue-50 border border-blue-200 rounded-lg p-3 sm:p-4">
             <h4 className="font-medium text-blue-800 mb-1 text-sm sm:text-base">🔬 Crop Monitoring</h4>
             <p className="text-xs sm:text-sm text-blue-700">
-              {weather && weather.humidity > 75
-                ? `High humidity (${weather.humidity}%) — inspect crops for early signs of fungal disease. Apply preventive fungicides if needed.`
-                : `Conditions are suitable for crop growth. Regular monitoring is recommended.`}
+              {weather && !weather.fallbackLocation && weather.humidity > 75
+                ? `High humidity (${weather.humidity}%) — inspect crops for early signs of fungal disease.`
+                : 'Regular monitoring is recommended.'}
             </p>
           </div>
           <div className="bg-yellow-50 border border-yellow-200 rounded-lg p-3 sm:p-4">
@@ -245,7 +241,7 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate, alerts }) => {
 
       {/* Last Updated */}
       <div className="text-center">
-        <p className="text-xs text-gray-500">Last updated: {getTimeAgo(lastUpdated)}</p>
+        {weather && <p className="text-xs text-gray-500">Weather loaded: {getTimeAgo(lastUpdated)}</p>}
       </div>
 
       {/* Recent Activity */}

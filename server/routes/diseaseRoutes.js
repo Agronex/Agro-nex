@@ -1,95 +1,93 @@
 import express from "express";
 import multer from "multer";
-import fetch from "node-fetch";
-import FormData from "form-data";
 
 const router = express.Router();
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 8 * 1024 * 1024 },
-});
-
-const ML_BASE = (process.env.ML_SERVICE_URL || "http://localhost:8000").replace(/\/+$/, "");
-const ML_TIMEOUT_MS = 30000;
-const ML_MAX_RETRIES = 1;
-
-const handleDisease = async (req, res) => {
-  try {
-    if (!req.file) {
-      return res.status(400).json({ error: "No image file provided" });
-    }
-
-    let mlResponse = null;
-    let lastErr = null;
-
-    for (let attempt = 0; attempt <= ML_MAX_RETRIES; attempt++) {
-      let timer;
-      try {
-        const form = new FormData();
-        form.append("image", req.file.buffer, {
-          filename: req.file.originalname || "image.jpg",
-          contentType: req.file.mimetype,
-        });
-
-        const controller = new AbortController();
-        timer = setTimeout(() => controller.abort(), ML_TIMEOUT_MS);
-        mlResponse = await fetch(`${ML_BASE}/predict`, {
-          method: "POST",
-          body: form,
-          headers: form.getHeaders(),
-          signal: controller.signal,
-        });
-
-        if (mlResponse.status >= 500 && attempt < ML_MAX_RETRIES) {
-          lastErr = new Error(`ML service returned ${mlResponse.status}`);
-          mlResponse = null;
-          continue;
-        }
-        break;
-      } catch (err) {
-        lastErr = err;
-        if (attempt < ML_MAX_RETRIES && (err.name === "AbortError" || err.code === "ECONNRESET")) {
-          continue;
-        }
-        throw err;
-      } finally {
-        clearTimeout(timer);
-      }
-    }
-
-    if (!mlResponse) {
-      console.error("ML service failed after retries:", lastErr?.message);
-      return res.status(503).json({
-        error: "ML service unavailable",
-        message: "The disease detection service did not respond. Please try again later.",
-      });
-    }
-
-    if (!mlResponse.ok) {
-      const errText = await mlResponse.text();
-      return res.status(500).json({ error: "ML service error", details: errText });
-    }
-
-    return res.json(await mlResponse.json());
-  } catch (err) {
-    console.error("Disease route error:", err);
-    if (err.code === "ECONNREFUSED" || err.name === "AbortError") {
-      return res.status(503).json({
-        error: "ML service unavailable",
-        message: "The disease detection service is not running. Please try again later.",
-      });
-    }
-    if (err.code === "LIMIT_FILE_SIZE") {
-      return res.status(413).json({
-        error: "File too large",
-        message: "Image must be smaller than 8MB.",
-      });
-    }
-    return res.status(500).json({ error: "Internal server error", message: err.message });
+  limits: { fileSize: 8 * 1024 * 1024, files: 1, fields: 0, parts: 1 },
+}).single("image");
+const ML_BASE = (process.env.ML_SERVICE_URL ||
+  (process.env.NODE_ENV === "development" ? "http://localhost:8000" : "")).replace(/\/+$/, "");
+const ML_TOKEN = process.env.ML_SERVICE_TOKEN;
+if (ML_TOKEN && ML_BASE) {
+  const target = new URL(ML_BASE);
+  if (target.protocol !== "https:" && !["127.0.0.1", "localhost", "[::1]"].includes(target.hostname)) {
+    throw new Error("ML_SERVICE_URL must use HTTPS outside loopback");
   }
-};
+}
 
-router.post("/", upload.single("image"), handleDisease);
-router.post("/predict", upload.single("image"), handleDisease);
+// Bound in-memory files across all IPs, including while waiting for inference.
+const MAX_ACTIVE_SCANS = 4;
+// Absorb short bursts without buffering more files or retrying an inference.
+const waiting = new Set();
+let activeScans = 0;
+async function readImage(req, res, next) {
+  if (activeScans >= MAX_ACTIVE_SCANS) {
+    if (waiting.size < 2) {
+      const { promise, resolve } = Promise.withResolvers();
+      waiting.add(resolve);
+      const timer = setTimeout(resolve, 5000);
+      res.once("close", resolve);
+      await promise;
+      clearTimeout(timer);
+      waiting.delete(resolve);
+      res.off("close", resolve);
+      if (res.destroyed) return;
+    }
+    if (activeScans >= MAX_ACTIVE_SCANS) {
+      return res.status(503).set("Retry-After", "5").json({ error: "Scanner busy. Try again shortly." });
+    }
+  }
+  activeScans++;
+  res.once("close", () => {
+    activeScans--;
+    const wake = waiting.values().next().value;
+    if (wake) {
+      waiting.delete(wake);
+      wake();
+    }
+  });
+  upload(req, res, (error) => {
+    if (res.destroyed) return;
+    if (!error) return next();
+    if (error.code === "LIMIT_FILE_SIZE") return res.status(413).json({ error: "Image exceeds 8 MB" });
+    return res.status(400).json({ error: "Expected one multipart image" });
+  });
+}
+
+router.post(["/", "/predict"], readImage, async (req, res) => {
+  if (!req.file) return res.status(400).json({ error: "No image file provided" });
+  const { buffer, mimetype } = req.file;
+  const jpeg = mimetype === "image/jpeg" && buffer.subarray(0, 3).equals(Buffer.from("ffd8ff", "hex"));
+  const png = mimetype === "image/png" && buffer.subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex"));
+  if (!jpeg && !png) return res.status(415).json({ error: "Expected a JPEG or PNG image" });
+  if (!ML_BASE) return res.status(503).json({ error: "ML service unavailable" });
+
+  const form = new FormData();
+  form.append("image", new Blob([buffer], { type: mimetype }), jpeg ? "leaf.jpg" : "leaf.png");
+  const disconnected = new AbortController();
+  res.once("close", () => disconnected.abort());
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const upstream = await fetch(`${ML_BASE}/predict`, {
+        method: "POST",
+        headers: ML_TOKEN ? { "X-ML-Token": ML_TOKEN } : {},
+        body: form,
+        redirect: "error",
+        signal: AbortSignal.any([disconnected.signal, AbortSignal.timeout(30000)]),
+      });
+      if (upstream.ok) return res.json(await upstream.json());
+      await upstream.body?.cancel();
+      if (upstream.status >= 500 && attempt === 0) continue;
+      const invalidImage = [400, 413, 415, 422].includes(upstream.status);
+      return res.status(invalidImage ? upstream.status : 502)
+        .json({ error: invalidImage ? "Image rejected" : "ML service error" });
+    } catch (error) {
+      if (disconnected.signal.aborted) return;
+      if (attempt === 0 && (error.name === "TimeoutError" || error.cause?.code === "ECONNRESET")) continue;
+      return res.status(503).json({ error: "ML service unavailable" });
+    }
+  }
+});
 
 export default router;

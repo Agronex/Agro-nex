@@ -12,6 +12,8 @@ interface ProfileMenuProps {
 const ProfileMenu: React.FC<ProfileMenuProps> = ({ onClose }) => {
   const [isEditing, setIsEditing] = useState(false);
   const [username, setUsername] = useState("");
+  const [savedName, setSavedName] = useState("");
+  const [error, setError] = useState("");
   const [email, setEmail] = useState("");
   const [loading, setLoading] = useState(true);
 
@@ -26,13 +28,11 @@ const ProfileMenu: React.FC<ProfileMenuProps> = ({ onClose }) => {
           const docRef = doc(db, "users", user.uid);
           const docSnap = await getDoc(docRef);
 
-          if (docSnap.exists()) {
-            setUsername(docSnap.data().username || user.displayName || "");
-          } else {
-            setUsername(user.displayName || "");
-          }
-        } catch (err) {
-          console.error("Error fetching profile:", err);
+          const name = docSnap.data()?.username || user.displayName || "";
+          setUsername(name);
+          setSavedName(name);
+        } catch {
+          setError("Could not load profile.");
         } finally {
           setLoading(false);
         }
@@ -47,24 +47,28 @@ const ProfileMenu: React.FC<ProfileMenuProps> = ({ onClose }) => {
   // 📝 Save updated username to Firebase
   const handleSave = async () => {
     const user = auth.currentUser;
-    if (!user) return;
+    const name = username.trim();
+    if (!user || !name) return;
 
     try {
       setLoading(true);
       // Update in Firebase Auth
       await updateProfile(user, {
-        displayName: username,
+        displayName: name,
       });
 
       // Update in Firestore
       await setDoc(doc(db, "users", user.uid), {
-        username: username,
+        username: name,
         updatedAt: new Date(),
       }, { merge: true });
 
+      setUsername(name);
+      setSavedName(name);
+      setError("");
       setIsEditing(false);
-    } catch (err) {
-      console.error("Error updating profile:", err);
+    } catch {
+      setError("Could not finish updating your profile. Please retry.");
     } finally {
       setLoading(false);
     }
@@ -75,8 +79,8 @@ const ProfileMenu: React.FC<ProfileMenuProps> = ({ onClose }) => {
     try {
       await signOut(auth);
       onClose();
-    } catch (err) {
-      console.error("Error signing out:", err);
+    } catch {
+      setError("Sign out failed. Please retry.");
     }
   };
 
@@ -103,6 +107,7 @@ const ProfileMenu: React.FC<ProfileMenuProps> = ({ onClose }) => {
       className="absolute right-0 mt-2 w-64 bg-white rounded-lg shadow-lg border border-gray-200 z-50 p-4"
     >
       <div className="flex flex-col space-y-3">
+        {error && <p role="alert" className="text-red-700">{error}</p>}
         {!isEditing ? (
           <>
             <div>
@@ -128,6 +133,8 @@ const ProfileMenu: React.FC<ProfileMenuProps> = ({ onClose }) => {
           <>
             <input
               type="text"
+              maxLength={100}
+              aria-label="Username"
               value={username}
               onChange={(e) => setUsername(e.target.value)}
               className="w-full p-2 border rounded focus:ring-2 focus:ring-green-400 outline-none"
@@ -141,7 +148,7 @@ const ProfileMenu: React.FC<ProfileMenuProps> = ({ onClose }) => {
             />
             <div className="flex justify-end space-x-2">
               <button
-                onClick={() => setIsEditing(false)}
+                onClick={() => { setUsername(savedName); setIsEditing(false); }}
                 className="text-gray-600 hover:text-gray-800"
               >
                 Cancel
@@ -149,7 +156,7 @@ const ProfileMenu: React.FC<ProfileMenuProps> = ({ onClose }) => {
               <button
                 onClick={handleSave}
                 className="text-green-600 font-semibold hover:text-green-700"
-                disabled={loading}
+                disabled={loading || !username.trim()}
               >
                 Save
               </button>

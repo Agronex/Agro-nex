@@ -1,7 +1,7 @@
-import React, { useState, useCallback, useEffect } from "react";
+import React, { useState, useRef, useEffect } from "react";
 import { Camera, Upload, AlertTriangle, X, CheckCircle, Microscope } from "lucide-react";
 import LoadingSpinner from "./LoadingSpinner";
-import { fetchWithRetry } from "../utils/retryFetch";
+import { useAuth } from "../contexts/AuthContext";
 import { addActivity } from "../utils/activityStore";
 import { invalidateAlertCache } from "../services/alertService";
 import { BACKEND_URL } from "../config/backend";
@@ -9,7 +9,7 @@ import { BACKEND_URL } from "../config/backend";
 /** Shape of the enriched response from our Python ML service */
 interface MLPrediction {
   label: string;         // e.g. "rice__Brown_spot"
-  score: number;         // 0-1
+  score?: number;        // legacy Space response
   crop: string;          // e.g. "rice"
   disease: string;       // e.g. "Brown spot"
   confidence: number;    // 0-1
@@ -50,6 +50,9 @@ const getSeverityIcon = (severity: string) => {
 };
 
 const CropDiseaseDetection: React.FC = () => {
+  const { user } = useAuth();
+  const currentScan = useRef<AbortController | null>(null);
+  useEffect(() => () => currentScan.current?.abort(), []);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [dragActive, setDragActive] = useState(false);
@@ -61,12 +64,14 @@ const CropDiseaseDetection: React.FC = () => {
 
   const validateFile = (file: File): string[] => {
     const errors: string[] = [];
-    if (!file.type.startsWith("image/")) errors.push("Please upload an image file (JPG, PNG, etc.)");
+    if (!["image/jpeg", "image/png"].includes(file.type) || !file.size) errors.push("Please upload a JPEG or PNG image.");
     if (file.size > 8 * 1024 * 1024) errors.push("File size must be less than 8MB");
     return errors;
   };
 
   const setFile = (file: File) => {
+    currentScan.current?.abort();
+    setDetecting(false);
     const errors = validateFile(file);
     if (errors.length > 0) {
       setFileError(errors.join(" • "));
@@ -79,11 +84,7 @@ const CropDiseaseDetection: React.FC = () => {
     setUploadError("");
     setSelectedFile(file);
     setResult(null);
-    // Create preview URL and revoke old one
-    setPreviewUrl((prev) => {
-      if (prev) URL.revokeObjectURL(prev);
-      return URL.createObjectURL(file);
-    });
+    setPreviewUrl(URL.createObjectURL(file));
   };
 
   useEffect(() => () => {
@@ -103,18 +104,20 @@ const CropDiseaseDetection: React.FC = () => {
     );
   };
 
-  const handleDrop = useCallback((e: React.DragEvent<HTMLDivElement>) => {
+  const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     setDragActive(false);
     if (e.dataTransfer.files?.[0]) setFile(e.dataTransfer.files[0]);
-  }, []);
+  };
 
   const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files?.[0]) setFile(e.target.files[0]);
   };
 
   const analyzeImage = async () => {
-    if (!selectedFile || detecting) return;
+    if (!user || !selectedFile || detecting) return;
+    const controller = new AbortController();
+    currentScan.current = controller;
     setDetecting(true);
     setUploadError("");
 
@@ -123,15 +126,32 @@ const CropDiseaseDetection: React.FC = () => {
       formData.append("image", await compressImage(selectedFile), "leaf.jpg");
 
       const rawApiUrl = (import.meta.env.VITE_DISEASE_API_URL || "").trim().replace(/\/+$/, "");
-      const endpoint = rawApiUrl ? `${rawApiUrl}/predict` : `${BACKEND_URL.replace(/\/+$/, "")}/disease`;
-      const response = await fetchWithRetry(endpoint, { method: "POST", body: formData }, 3);
+      const endpoint = rawApiUrl ? `${rawApiUrl.replace(/\/predict$/, "")}/predict` : `${BACKEND_URL}/disease`;
+      // Only the app backend should receive the Firebase bearer token.
+      const viaBackend = !rawApiUrl || endpoint === `${BACKEND_URL}/disease/predict`;
+      const response = await fetch(endpoint, {
+        method: "POST", body: formData,
+        headers: viaBackend ? { Authorization: `Bearer ${await user.getIdToken()}` } : {},
+        redirect: "error",
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(90000)]),
+      });
 
       if (!response.ok) {
         const err = await response.json().catch(() => ({}));
-        throw new Error(err.message || "Server error. Please try again.");
+        throw new Error(err.message || err.error || "Server error. Please try again.");
       }
 
-      const data: MLPrediction = await response.json();
+      const payload = await response.json();
+      const data: MLPrediction = { ...payload, confidence: payload?.confidence ?? payload?.score };
+      if (typeof data?.crop !== "string" || typeof data.disease !== "string" ||
+          !Number.isFinite(data.confidence) || data.confidence < 0 || data.confidence > 1 ||
+          !["healthy", "warning", "critical"].includes(data.severity) ||
+          [data.device, data.details, data.preventive, data.gradcam].some(v => v != null && typeof v !== "string") ||
+          (data.top5 != null && (!Array.isArray(data.top5) || data.top5.some(p =>
+            typeof p?.crop !== "string" || typeof p.disease !== "string" || !Number.isFinite(p.score) || p.score < 0 || p.score > 1)))) {
+        throw new Error("Invalid analysis response. Please try again.");
+      }
+      controller.signal.throwIfAborted();
       setResult(data);
 
       // Log to activity store
@@ -140,20 +160,22 @@ const CropDiseaseDetection: React.FC = () => {
         title: "Disease scan completed",
         detail: `${data.crop.charAt(0).toUpperCase() + data.crop.slice(1)} — ${data.disease} (${(data.confidence * 100).toFixed(1)}%)`,
         color: data.severity === "healthy" ? "green" : data.severity === "critical" ? "red" : "yellow",
-      });
+      }, user.uid);
 
       // Invalidate alert cache so next dashboard load gets fresh alerts
-      invalidateAlertCache();
+      invalidateAlertCache(user.uid);
     } catch (err) {
+      if (controller.signal.aborted) return;
       const msg = err instanceof Error ? err.message : "Failed to analyze image";
       setUploadError(msg);
     } finally {
-      setDetecting(false);
+      if (currentScan.current === controller) setDetecting(false);
     }
   };
 
   const reset = () => {
-    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    currentScan.current?.abort();
+    setDetecting(false);
     setSelectedFile(null);
     setPreviewUrl(null);
     setResult(null);
@@ -201,7 +223,7 @@ const CropDiseaseDetection: React.FC = () => {
               <p className="text-red-500 mb-3 p-2 bg-red-50 rounded text-sm">{uploadError}</p>
             )}
             <p className="text-gray-400 text-xs">JPG, PNG — max 8MB</p>
-            <input type="file" accept="image/*" onChange={handleFileSelect} className="hidden" id="image-upload" />
+            <input type="file" accept="image/jpeg,image/png" onChange={handleFileSelect} className="hidden" id="image-upload" />
             <button
               type="button"
               onClick={(e) => { e.stopPropagation(); document.getElementById("image-upload")?.click(); }}

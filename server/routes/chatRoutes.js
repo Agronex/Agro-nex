@@ -2,9 +2,6 @@ import express from "express";
 import ModelClient, { isUnexpected } from "@azure-rest/ai-inference";
 import { AzureKeyCredential } from "@azure/core-auth";
 import { createSseStream } from "@azure/core-sse";
-import dotenv from "dotenv";
-
-dotenv.config();
 
 const router = express.Router();
 
@@ -50,8 +47,9 @@ function parseConversation(body) {
       const role = normalizeRole(msg?.role ?? msg?.type);
       const content = typeof msg?.content === "string" ? msg.content.trim() : "";
       if (!role || !content) continue;
-      if (content.length > MAX_MESSAGE_LENGTH) {
-        throw new Error(`Each message must be at most ${MAX_MESSAGE_LENGTH} characters.`);
+      const limit = role === "assistant" ? 8000 : MAX_MESSAGE_LENGTH;
+      if (content.length > limit) {
+        throw new Error(`Each ${role} message must be at most ${limit} characters.`);
       }
       conversation.push({ role, content });
     }
@@ -76,7 +74,7 @@ function parseConversation(body) {
 
 function buildRequestBody(conversation, options, model, stream = false) {
   const temperature = clamp(options?.temperature, 0, 1.2, DEFAULT_TEMPERATURE);
-  const max_tokens = clamp(options?.maxTokens, 128, 1200, DEFAULT_MAX_TOKENS);
+  const max_tokens = Math.round(clamp(options?.maxTokens, 128, 1200, DEFAULT_MAX_TOKENS));
 
   const tone = ["professional", "friendly", "coach"].includes(options?.tone)
     ? options.tone
@@ -98,32 +96,16 @@ function buildRequestBody(conversation, options, model, stream = false) {
   };
 }
 
-function extractModelError(response) {
-  const bodyError =
-    response?.body?.error?.message ||
-    response?.body?.error ||
-    response?.body?.message ||
-    "Unknown model error";
-
-  return new Error(`Model request failed (${response?.status || "unknown"}): ${bodyError}`);
-}
-
-async function getCompletionWithFallback(conversation, options) {
-  const failures = [];
-
+async function getCompletionWithFallback(conversation, options, signal) {
   for (const model of MODEL_CHAIN) {
+    signal.throwIfAborted();
     try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), API_TIMEOUT_MS);
       const response = await client.path("/chat/completions").post({
         body: buildRequestBody(conversation, options, model, false),
-        abortSignal: controller.signal,
+        abortSignal: AbortSignal.any([signal, AbortSignal.timeout(API_TIMEOUT_MS)]),
       });
-      clearTimeout(timer);
 
-      if (isUnexpected(response)) {
-        throw extractModelError(response);
-      }
+      if (isUnexpected(response)) throw new Error("Model request failed");
 
       const reply = response.body?.choices?.[0]?.message?.content?.trim();
       if (!reply) {
@@ -131,56 +113,47 @@ async function getCompletionWithFallback(conversation, options) {
       }
 
       return { reply, model };
-    } catch (error) {
-      failures.push(`${model}: ${error?.message || String(error)}`);
+    } catch {
+      if (!signal.aborted) console.warn("[Chat] Model unavailable", model);
     }
   }
 
-  throw new Error(failures.join(" | "));
+  throw new Error("AI service temporarily unavailable");
 }
 
 async function streamCompletionWithFallback(res, conversation, options, signal) {
-  const failures = [];
-
   for (const model of MODEL_CHAIN) {
+    if (signal.aborted) return;
     let emittedToken = false;
+    let completed = false;
+    let body;
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(API_TIMEOUT_MS)]);
+    const stop = () => body?.destroy();
 
     try {
-      const controller = new AbortController();
-      const abortUpstream = () => controller.abort();
-      if (signal?.aborted) controller.abort();
-      signal?.addEventListener("abort", abortUpstream, { once: true });
-      const timer = setTimeout(() => controller.abort(), API_TIMEOUT_MS);
       const response = await client
         .path("/chat/completions")
         .post({
           body: buildRequestBody(conversation, options, model, true),
-          abortSignal: controller.signal,
+          abortSignal: deadline,
         })
         .asNodeStream();
-      clearTimeout(timer);
-      signal?.removeEventListener("abort", abortUpstream);
-
-      if (response.status !== 200 && response.status !== "200" || !response.body) {
-        throw extractModelError(response);
-      }
+      body = response.body;
+      deadline.throwIfAborted();
+      if (Number(response.status) !== 200 || !body) throw new Error("Model request failed");
+      deadline.addEventListener("abort", stop, { once: true });
 
       res.write(`event: model\ndata: ${JSON.stringify({ model })}\n\n`);
 
-      const events = createSseStream(response.body);
-
-      for await (const event of events) {
+      const events = createSseStream(body);
+      for await (const event of events.values({ preventCancel: true })) {
         if (!event?.data) continue;
-        if (event.data === "[DONE]") break;
-
-        const payload = (() => {
-          try {
-            return JSON.parse(event.data);
-          } catch {
-            return null;
-          }
-        })();
-        if (!payload) continue;
+        if (event.data === "[DONE]") {
+          completed = true;
+          break;
+        }
+        const payload = JSON.parse(event.data);
+        if (payload?.error) throw new Error("Stream error");
         const choices = Array.isArray(payload?.choices) ? payload.choices : [];
 
         for (const choice of choices) {
@@ -191,30 +164,31 @@ async function streamCompletionWithFallback(res, conversation, options, signal) 
         }
       }
 
+      if (!completed || !emittedToken) throw new Error("Incomplete stream");
       res.write("event: done\ndata: {}\n\n");
       res.end();
       return;
-    } catch (error) {
-      failures.push(`${model}: ${error?.message || String(error)}`);
+    } catch {
+      if (signal.aborted) return;
+      console.warn("[Chat] Stream unavailable", model);
       if (emittedToken) {
         res.write(`event: error\ndata: ${JSON.stringify({ message: "Stream interrupted." })}\n\n`);
         res.end();
         return;
       }
+    } finally {
+      deadline.removeEventListener("abort", stop);
+      stop();
     }
   }
 
   res.write(
-    `event: error\ndata: ${JSON.stringify({ message: "All configured models failed.", details: failures.join(" | ") })}\n\n`,
+    `event: error\ndata: ${JSON.stringify({ message: "AI service temporarily unavailable." })}\n\n`,
   );
   res.end();
 }
 
-router.post("/", async (req, res) => {
-  if (!client) {
-    return res.status(500).json({ error: "GITHUB_TOKEN is not configured on the server." });
-  }
-
+router.post(["/", "/stream"], async (req, res) => {
   let conversation;
   try {
     conversation = parseConversation(req.body);
@@ -222,47 +196,28 @@ router.post("/", async (req, res) => {
     return res.status(400).json({ error: error.message });
   }
 
-  try {
-    const { reply, model } = await getCompletionWithFallback(conversation, req.body?.options);
-    return res.json({ reply, model });
-  } catch (error) {
-    console.error("[Chat API Error]", error?.message || error);
-    return res.status(502).json({ error: "AI service temporarily unavailable.", details: error.message });
-  }
-});
-
-router.post("/stream", async (req, res) => {
   if (!client) {
-    return res.status(500).json({ error: "GITHUB_TOKEN is not configured on the server." });
+    return res.status(503).json({ error: "AI service is not configured." });
   }
 
-  let conversation;
-  try {
-    conversation = parseConversation(req.body);
-  } catch (error) {
-    return res.status(400).json({ error: error.message });
+  const clientAbort = new AbortController();
+  res.once("close", () => clientAbort.abort());
+  if (req.path === "/") {
+    try {
+      const result = await getCompletionWithFallback(conversation, req.body?.options, clientAbort.signal);
+      if (!res.destroyed) res.json(result);
+    } catch {
+      if (!res.destroyed) res.status(502).json({ error: "AI service temporarily unavailable." });
+    }
+    return;
   }
 
   res.setHeader("Content-Type", "text/event-stream");
-  res.setHeader("Cache-Control", "no-cache, no-transform");
+  res.setHeader("Cache-Control", "no-store, no-transform");
   res.setHeader("Connection", "keep-alive");
   res.flushHeaders?.();
 
-  const clientAbort = new AbortController();
-  req.on("close", () => {
-    clientAbort.abort();
-    if (!res.writableEnded) res.end();
-  });
-
-  try {
-    await streamCompletionWithFallback(res, conversation, req.body?.options, clientAbort.signal);
-  } catch (error) {
-    console.error("[Chat Stream Error]", error?.message || error);
-    if (!res.writableEnded) {
-      res.write(`event: error\ndata: ${JSON.stringify({ message: "Streaming failed." })}\n\n`);
-      res.end();
-    }
-  }
+  await streamCompletionWithFallback(res, conversation, req.body?.options, clientAbort.signal);
 });
 
 export default router;

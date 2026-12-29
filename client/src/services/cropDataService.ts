@@ -5,7 +5,7 @@
  */
 import { CropPrice, YieldPrediction } from '../types';
 
-const PRICE_CACHE_KEY = 'agronex_crop_prices_v1';
+const PRICE_CACHE_KEY = 'agronex_crop_prices_v2';
 const PRICE_CACHE_TTL = 15 * 60 * 1000; // 15 minutes
 
 // ── Market Prices ─────────────────────────────────────────────────────────────
@@ -25,7 +25,7 @@ export async function getCropPrices(forceRefresh = false): Promise<CropPrice[]> 
       }
     }
   } catch {
-    localStorage.removeItem(PRICE_CACHE_KEY);
+    // Storage may be unavailable.
   }
 
   const controller = new AbortController();
@@ -39,21 +39,20 @@ export async function getCropPrices(forceRefresh = false): Promise<CropPrice[]> 
     const result = await response.json();
     if (!Array.isArray(result.records)) throw new Error('Invalid market API response');
 
-    const formatted: CropPrice[] = result.records.map((item: any, index: number) => {
-      const minPrice = parseFloat(item.min_price) || 0;
-      const modalPrice = parseFloat(item.modal_price) || 0;
-      const maxPrice = parseFloat(item.max_price) || 0;
+    const formatted: CropPrice[] = result.records.flatMap((item: Record<string, unknown>, index: number) => {
+      if (typeof item?.commodity !== 'string' || typeof item.market !== 'string') return [];
+      const [minPrice, modalPrice, maxPrice] = [item.min_price, item.modal_price, item.max_price].map(Number);
+      if (![minPrice, modalPrice, maxPrice].every(n => Number.isFinite(n) && n > 0) ||
+          minPrice > modalPrice || modalPrice > maxPrice) return [];
 
       return {
         id:             String(index),
         name:           item.commodity || 'Unknown',
         currentPrice: modalPrice,
-        previousPrice: minPrice,
+        arrivalDate: typeof item.arrival_date === 'string' ? item.arrival_date : undefined,
         minPrice,
         modalPrice,
         maxPrice,
-        change: 0,
-        changePercent: 0,
         unit:           '₹/quintal',
         market:         item.market || 'Market',
       };

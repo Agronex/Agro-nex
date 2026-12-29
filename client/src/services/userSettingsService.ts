@@ -1,6 +1,6 @@
 import {
   doc,
-  getDoc,
+  getDocFromServer,
   serverTimestamp,
   setDoc,
 } from "firebase/firestore";
@@ -18,7 +18,10 @@ function normalizeSettings(raw: Partial<UserSettings> | undefined): UserSettings
     ...DEFAULT_USER_SETTINGS,
     ...raw,
     ai: { ...DEFAULT_USER_SETTINGS.ai, ...raw?.ai },
-    weather: { ...DEFAULT_USER_SETTINGS.weather, ...raw?.weather },
+    weather: {
+      ...DEFAULT_USER_SETTINGS.weather, ...raw?.weather,
+      refreshMinutes: Math.min(60, Math.max(5, Number(raw?.weather?.refreshMinutes) || 10)),
+    },
     notifications: { ...DEFAULT_USER_SETTINGS.notifications, ...raw?.notifications },
     appearance: {
       ...DEFAULT_USER_SETTINGS.appearance,
@@ -53,7 +56,7 @@ export function cacheSettings(uid: string, settings: UserSettings): void {
 }
 
 export async function loadUserSettings(uid: string): Promise<UserSettings> {
-  const snapshot = await getDoc(settingsDocPath(uid));
+  const snapshot = await getDocFromServer(settingsDocPath(uid));
   const settings = normalizeSettings(snapshot.exists() ? (snapshot.data() as Partial<UserSettings>) : undefined);
   cacheSettings(uid, settings);
   return settings;

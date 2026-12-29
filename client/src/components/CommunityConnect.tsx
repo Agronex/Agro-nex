@@ -10,7 +10,8 @@ import {
   X,
   Trash2,
 } from "lucide-react";
-import { db, auth } from "../firebase";
+import { db } from "../firebase";
+import { useAuth } from "../contexts/AuthContext";
 import {
   collection,
   addDoc,
@@ -22,12 +23,12 @@ import {
   updateDoc,
   increment,
   arrayUnion,
-  getDocs,
+  getDocsFromServer,
   serverTimestamp,
   deleteDoc,
+  writeBatch,
+  limitToLast,
 } from "firebase/firestore";
-import { onAuthStateChanged, User } from "firebase/auth";
-import { useDebouncedCallback } from "../utils/debounce";
 import Button from "./Button";
 
 interface CommunityPost {
@@ -59,10 +60,10 @@ const CommunityConnect: React.FC = () => {
     category: "question" as CommunityPost["category"],
   });
   const [activeFilter, setActiveFilter] = useState<string>("all");
-  const [currentUser, setCurrentUser] = useState<User | null>(null);
-  const [isLoadingAuth, setIsLoadingAuth] = useState(true);
+  const { user: currentUser, loading: isLoadingAuth } = useAuth();
   const [activeReplyPost, setActiveReplyPost] = useState<string | null>(null);
   const [replyText, setReplyText] = useState("");
+  const [replyLimit, setReplyLimit] = useState(50);
   const [replies, setReplies] = useState<Record<string, ReplyType[]>>({});
   const [successMessage, setSuccessMessage] = useState('');
   const [errorMessage, setErrorMessage] = useState('');
@@ -91,39 +92,34 @@ const CommunityConnect: React.FC = () => {
     const unsubscribe = onSnapshot(
       q,
       (snapshot) => {
-        const fetchedPosts: CommunityPost[] = snapshot.docs.map((doc) => ({
-          id: doc.id,
-          ...(doc.data() as Omit<CommunityPost, "id">),
-        }));
+        const fetchedPosts = snapshot.docs.map(entry => ({ ...entry.data(), id: entry.id } as CommunityPost))
+          .filter(post => [post.author, post.content, post.title, post.category].every(v => typeof v === "string")
+            && Number.isInteger(post.likes) && Number.isInteger(post.replies)
+            && (post.likedBy == null || Array.isArray(post.likedBy)));
         setPosts(fetchedPosts);
       },
-      (error) => {
-        console.error("Error fetching community posts:", error);
-      }
+      () => setErrorMessage("Unable to load posts.")
     );
     return () => unsubscribe();
   }, []);
 
-  // Auth listener
   useEffect(() => {
-    const unsubscribeAuth = onAuthStateChanged(auth, (user) => {
-      setCurrentUser(user);
-      setIsLoadingAuth(false);
-    });
-    return () => unsubscribeAuth();
-  }, []);
+    setReplyLimit(50);
+    setReplyText("");
+    setReplies({});
+  }, [activeReplyPost]);
 
   useEffect(() => {
     if (!activeReplyPost) return;
-    const repliesQuery = query(collection(db, "communityPosts", activeReplyPost, "replies"), orderBy("timestamp", "asc"));
+    const repliesQuery = query(collection(db, "communityPosts", activeReplyPost, "replies"), orderBy("timestamp", "asc"), limitToLast(replyLimit));
     return onSnapshot(repliesQuery, (snapshot) => {
       const postReplies: ReplyType[] = snapshot.docs.map((replyDoc) => ({
-        id: replyDoc.id,
         ...(replyDoc.data() as Omit<ReplyType, "id">),
-      }));
-      setReplies((prev) => ({ ...prev, [activeReplyPost]: postReplies }));
-    });
-  }, [activeReplyPost]);
+        id: replyDoc.id,
+      })).filter(reply => typeof reply.author === "string" && typeof reply.content === "string");
+      setReplies({ [activeReplyPost]: postReplies });
+    }, () => setErrorMessage("Unable to load replies."));
+  }, [activeReplyPost, replyLimit]);
 
   const handleSubmitPost = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -132,15 +128,18 @@ const CommunityConnect: React.FC = () => {
       return;
     }
 
+    if (!newPost.title.trim() || !newPost.content.trim()) {
+      setErrorMessage("Enter a title and message.");
+      return;
+    }
     setIsSubmitting(true);
     try {
       await addDoc(collection(db, "communityPosts"), {
         author:
           currentUser.displayName ||
-          currentUser.email?.split("@")[0] ||
           "Anonymous Farmer",
-        title: newPost.title,
-        content: newPost.content,
+        title: newPost.title.trim(),
+        content: newPost.content.trim(),
         category: newPost.category,
         authorId: currentUser.uid,
         timestamp: serverTimestamp(),
@@ -160,14 +159,23 @@ const CommunityConnect: React.FC = () => {
   };
 
   const handleDeletePost = async (postId: string) => {
+    if (!currentUser || !posts.some(post => post.id === postId && post.authorId === currentUser.uid)) return;
     try {
-      const replySnapshot = await getDocs(collection(db, "communityPosts", postId, "replies"));
-      await Promise.all(replySnapshot.docs.map((replyDoc) => deleteDoc(replyDoc.ref)));
+      // The rules block new replies while we drain the subcollection, even across tabs.
+      await updateDoc(doc(db, "communityPosts", postId), { deleting: true });
+      const replies = collection(db, "communityPosts", postId, "replies");
+      for (;;) {
+        const page = await getDocsFromServer(query(replies, limit(200)));
+        if (page.empty) break;
+        const batch = writeBatch(db);
+        page.forEach(reply => batch.delete(reply.ref));
+        await batch.commit();
+      }
       await deleteDoc(doc(db, "communityPosts", postId));
       setDeleteConfirm(null);
       setSuccessMessage('Post deleted successfully!');
-    } catch (error) {
-      console.error("Error deleting post:", error);
+    } catch {
+      setErrorMessage("Could not finish deleting the post. Please retry.");
     }
   };
 
@@ -205,36 +213,24 @@ const CommunityConnect: React.FC = () => {
     setSuccessMessage(message);
   };
 
-  // Debounced reply submission
-  const debouncedHandleAddReply = useDebouncedCallback(
-    (postId: string) => {
-      if (!currentUser) {
-        showError("Please log in to reply.");
-        return;
-      }
-      if (!replyText.trim()) return;
-      if (replyInProgress.has(postId)) return;
-
-      handleAddReplyImpl(postId);
-    },
-    300
-  );
-
   const handleAddReplyImpl = async (postId: string) => {
+    if (!currentUser || !replyText.trim() || replyInProgress.has(postId)) return;
     setReplyInProgress(prev => new Set(prev).add(postId));
     try {
-      await addDoc(collection(db, "communityPosts", postId, "replies"), {
+      const batch = writeBatch(db);
+      const reply = doc(collection(db, "communityPosts", postId, "replies"));
+      batch.set(reply, {
         author:
           currentUser?.displayName ||
-          currentUser?.email?.split("@")[0] ||
           "Anonymous",
-        content: replyText,
+        content: replyText.trim(),
         timestamp: serverTimestamp(),
         authorId: currentUser?.uid,
       });
 
       const postRef = doc(db, "communityPosts", postId);
-      await updateDoc(postRef, { replies: increment(1) });
+      batch.update(postRef, { replies: increment(1), lastReplyId: reply.id });
+      await batch.commit();
 
       setReplyText("");
       setActiveReplyPost(null);
@@ -253,7 +249,8 @@ const CommunityConnect: React.FC = () => {
 
   const getRelativeTime = (timestamp: any) => {
     if (!timestamp) return "Just now";
-    const date = timestamp.toDate ? timestamp.toDate() : new Date(timestamp);
+    const date = typeof timestamp.toDate === "function" ? timestamp.toDate() : new Date(timestamp);
+    if (Number.isNaN(date.getTime())) return "Unknown";
     const diff = Math.floor((Date.now() - date.getTime()) / 1000);
     if (diff < 60) return "Just now";
     if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
@@ -386,6 +383,7 @@ const CommunityConnect: React.FC = () => {
               </label>
               <input
                 type="text"
+                maxLength={200}
                 value={newPost.title}
                 onChange={(e) =>
                   setNewPost({ ...newPost, title: e.target.value })
@@ -475,7 +473,7 @@ const CommunityConnect: React.FC = () => {
                 >
                   {post.category}
                 </span>
-                {(currentUser?.uid === post.authorId || currentUser?.displayName === post.author) && (
+                {currentUser && currentUser.uid === post.authorId && (
                   <button
                     onClick={() => setDeleteConfirm(post.id)}
                     className="p-1 text-gray-600 hover:text-red-600 hover:bg-red-50 rounded transition-colors"
@@ -497,7 +495,7 @@ const CommunityConnect: React.FC = () => {
             <div className="flex items-center space-x-4 text-sm text-gray-700">
               <button
                 onClick={() => handleLike(post.id)}
-                disabled={likeInProgress.has(post.id)}
+                disabled={likeInProgress.has(post.id) || post.likedBy?.includes(currentUser?.uid ?? "")}
                 className="flex items-center space-x-1 hover:text-green-600 transition-colors disabled:opacity-50 disabled:cursor-not-allowed px-3 py-2 rounded min-h-10 min-w-12"
                 aria-label={`Like this post, currently ${post.likes} likes`}
               >
@@ -529,6 +527,9 @@ const CommunityConnect: React.FC = () => {
             {activeReplyPost === post.id && (
               <section className="mt-4 border-t pt-3">
                 <h4 className="font-semibold mb-2 text-gray-800">Replies</h4>
+                {post.replies > replyLimit && (
+                  <button onClick={() => setReplyLimit(n => n + 50)}>Show older replies</button>
+                )}
                 <div className="space-y-2 mb-3">
                   {replies[post.id]?.length ? (
                     replies[post.id].map((r) => (
@@ -551,9 +552,10 @@ const CommunityConnect: React.FC = () => {
                     </p>
                   )}
                 </div>
-                <form onSubmit={(e) => { e.preventDefault(); debouncedHandleAddReply(post.id); }} className="flex items-center space-x-2">
+                <form onSubmit={(e) => { e.preventDefault(); void handleAddReplyImpl(post.id); }} className="flex items-center space-x-2">
                   <input
                     type="text"
+                    maxLength={500}
                     value={replyText}
                     onChange={(e) => setReplyText(e.target.value)}
                     placeholder="Write a reply..."

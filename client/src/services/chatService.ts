@@ -1,16 +1,19 @@
 import {
-  addDoc,
   collection,
   deleteDoc,
   doc,
   getDocs,
+  getDocsFromServer,
   limit,
+  limitToLast,
   increment,
   orderBy,
   query,
   serverTimestamp,
   setDoc,
   Timestamp,
+  updateDoc,
+  writeBatch,
 } from "firebase/firestore";
 import { db } from "../firebase";
 import { ChatMessage, ChatThread } from "../types";
@@ -36,8 +39,9 @@ function preview(text: string) {
   return text.replace(/\s+/g, " ").trim().slice(0, 120) || "New conversation";
 }
 
-export async function listChatThreads(uid: string): Promise<ChatThread[]> {
-  const snapshot = await getDocs(query(threadsCollection(uid), orderBy("updatedAt", "desc"), limit(THREAD_LIMIT)));
+export async function listChatThreads(uid: string, all = false): Promise<ChatThread[]> {
+  const snapshot = all ? await getDocsFromServer(threadsCollection(uid)) :
+    await getDocs(query(threadsCollection(uid), orderBy("updatedAt", "desc"), limit(THREAD_LIMIT)));
   return snapshot.docs.map((entry) => {
     const data = entry.data();
     return {
@@ -72,9 +76,11 @@ export async function createChatThread(uid: string, title = "New conversation"):
   };
 }
 
-export async function loadChatMessages(uid: string, threadId: string): Promise<ChatMessage[]> {
-  const snapshot = await getDocs(query(messagesCollection(uid, threadId), orderBy("timestamp", "asc"), limit(MESSAGE_LIMIT)));
-  return snapshot.docs.map((entry) => {
+export async function loadChatMessages(uid: string, threadId: string, all = false): Promise<ChatMessage[]> {
+  const ordered = query(messagesCollection(uid, threadId), orderBy("timestamp", "asc"));
+  const snapshot = all ? await getDocsFromServer(messagesCollection(uid, threadId)) :
+    await getDocs(query(ordered, limitToLast(MESSAGE_LIMIT)));
+  const messages = snapshot.docs.map((entry) => {
     const data = entry.data();
     return {
       id: entry.id,
@@ -83,25 +89,29 @@ export async function loadChatMessages(uid: string, threadId: string): Promise<C
       timestamp: toIso(data.timestamp),
     };
   });
+  // An ordered Firestore query would omit legacy records with no timestamp.
+  return all ? messages.sort((a, b) => a.timestamp.localeCompare(b.timestamp)) : messages;
 }
 
 export async function appendChatMessage(uid: string, threadId: string, message: Omit<ChatMessage, "id" | "timestamp">) {
   const threadRef = doc(db, "users", uid, "chatThreads", threadId);
-  const messageRef = await addDoc(messagesCollection(uid, threadId), {
+  const batch = writeBatch(db);
+  const messageRef = doc(messagesCollection(uid, threadId));
+  batch.set(messageRef, {
     role: message.role,
     content: message.content,
     timestamp: serverTimestamp(),
   });
 
-  await setDoc(
+  batch.update(
     threadRef,
     {
       updatedAt: serverTimestamp(),
       lastMessagePreview: preview(message.content),
       messageCount: increment(1),
     },
-    { merge: true },
   );
+  await batch.commit();
 
   return {
     id: messageRef.id,
@@ -111,29 +121,21 @@ export async function appendChatMessage(uid: string, threadId: string, message: 
   };
 }
 
-export async function updateChatThreadMeta(
-  uid: string,
-  threadId: string,
-  data: Partial<Pick<ChatThread, "title" | "lastMessagePreview" | "messageCount">>,
-) {
-  await setDoc(
-    doc(db, "users", uid, "chatThreads", threadId),
-    {
-      ...data,
-      updatedAt: serverTimestamp(),
-    },
-    { merge: true },
-  );
-}
-
 export async function renameChatThread(uid: string, threadId: string, title: string) {
-  await setDoc(doc(db, "users", uid, "chatThreads", threadId), { title, updatedAt: serverTimestamp() }, { merge: true });
+  await updateDoc(doc(db, "users", uid, "chatThreads", threadId), { title, updatedAt: serverTimestamp() });
 }
 
 export async function deleteChatThread(uid: string, threadId: string) {
   const threadRef = doc(db, "users", uid, "chatThreads", threadId);
-  const messagesSnap = await getDocs(collection(db, "users", uid, "chatThreads", threadId, "messages"));
-
-  await Promise.all(messagesSnap.docs.map((entry) => deleteDoc(entry.ref)));
+  // A concurrent append must fail before the last empty-page check.
+  await updateDoc(threadRef, { deleting: true });
+  const page = query(messagesCollection(uid, threadId), limit(250));
+  for (;;) {
+    const messages = await getDocsFromServer(page);
+    if (messages.empty) break;
+    const batch = writeBatch(db);
+    messages.forEach(entry => batch.delete(entry.ref));
+    await batch.commit();
+  }
   await deleteDoc(threadRef);
 }

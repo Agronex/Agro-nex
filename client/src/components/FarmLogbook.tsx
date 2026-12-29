@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { BookOpen, Plus, Edit2, Trash2, Calendar } from 'lucide-react';
 import { CropRecord } from '../types';
 import { useLocalStorage } from '../hooks/useLocalStorage';
@@ -8,12 +8,25 @@ import Button from './Button';
 import Card from './Card';
 import { useAuth } from '../contexts/AuthContext';
 import { db } from '../firebase';
-import { deleteDoc, doc, setDoc } from 'firebase/firestore';
+import { collection, deleteDoc, doc, onSnapshot, setDoc } from 'firebase/firestore';
 
 const FarmLogbook: React.FC = () => {
   const { user } = useAuth();
   const storageKey = `farm-records-${user?.uid || 'guest'}`;
   const [records, setRecords] = useLocalStorage<CropRecord[]>(storageKey, []);
+  const [syncError, setSyncError] = useState('');
+  const [saving, setSaving] = useState(false);
+  useEffect(() => {
+    if (!user) return;
+    return onSnapshot(collection(db, 'users', user.uid, 'cropRecords'), { includeMetadataChanges: true }, snapshot => {
+      if (snapshot.metadata.fromCache || snapshot.metadata.hasPendingWrites) return;
+      const remote = snapshot.docs.map(entry => ({ ...entry.data(), id: entry.id } as CropRecord));
+      const removed = new Set(snapshot.docChanges().filter(c => c.type === 'removed').map(c => c.doc.id));
+      const synced = new Set(remote.map(record => record.id));
+      // Preserve legacy timestamp IDs that may only exist on this device.
+      setRecords(previous => [...remote, ...previous.filter(r => /^\d+$/.test(r.id) && !synced.has(r.id) && !removed.has(r.id))]);
+    }, () => setSyncError('Unable to sync. Showing records stored on this device.'));
+  }, [user, setRecords]);
   const [showForm, setShowForm] = useState(false);
   const [editingRecord, setEditingRecord] = useState<CropRecord | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
@@ -33,33 +46,45 @@ const FarmLogbook: React.FC = () => {
     setTimeout(() => setSuccessMessage(null), 3000);
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!user || saving) return;
+    if (!formData.cropName.trim() || !Number.isFinite(Number(formData.area)) || !(Number(formData.area) > 0) || formData.expectedHarvest < formData.plantingDate) {
+      setSyncError('Enter a crop name, positive area and a harvest date on or after planting.');
+      return;
+    }
+    const today = new Date();
+    const date = new Date(today.getTime() - today.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
     
     const newRecord: CropRecord = {
-      id: editingRecord?.id || Date.now().toString(),
-      cropName: formData.cropName,
+      id: editingRecord?.id || doc(collection(db, 'users', user.uid, 'cropRecords')).id,
+      cropName: formData.cropName.trim(),
       variety: formData.variety,
       plantingDate: formData.plantingDate,
       expectedHarvest: formData.expectedHarvest,
       area: parseFloat(formData.area),
       location: formData.location,
-      status: new Date() > new Date(formData.expectedHarvest)
+      status: date > formData.expectedHarvest
         ? 'harvested'
-        : new Date(formData.plantingDate) >= new Date(new Date().toDateString()) ? 'planted' : 'growing',
+        : formData.plantingDate >= date ? 'planted' : 'growing',
       notes: formData.notes
     };
 
+    setSaving(true);
+    setSyncError('');
+    try {
+      await setDoc(doc(db, 'users', user.uid, 'cropRecords', newRecord.id), newRecord, { merge: true });
+    } catch {
+      setSyncError('Record was not saved. Please retry.');
+      return;
+    } finally {
+      setSaving(false);
+    }
+    setRecords(previous => [newRecord, ...previous.filter(r => r.id !== newRecord.id)]);
     if (editingRecord) {
-      setRecords(records.map(record =>
-        record.id === editingRecord.id ? newRecord : record
-      ));
-      if (user) void setDoc(doc(db, 'users', user.uid, 'cropRecords', newRecord.id), newRecord, { merge: true });
       showSuccess('Record updated successfully');
       addActivity({ type: 'logbook_edit', title: 'Crop record updated', detail: `${newRecord.cropName} (${newRecord.area} ha)`, color: 'blue' }, user?.uid);
     } else {
-      setRecords([newRecord, ...records]);
-      if (user) void setDoc(doc(db, 'users', user.uid, 'cropRecords', newRecord.id), newRecord);
       showSuccess('Record added successfully');
       addActivity({ type: 'logbook_add', title: 'New crop record added', detail: `${newRecord.cropName} — ${newRecord.area} ha at ${newRecord.location || 'unknown location'}`, color: 'green' }, user?.uid);
     }
@@ -99,10 +124,20 @@ const FarmLogbook: React.FC = () => {
     setDeleteConfirm(id);
   };
 
-  const confirmDelete = (id: string) => {
+  const confirmDelete = async (id: string) => {
+    if (!user || saving) return;
     const rec = records.find(r => r.id === id);
-    setRecords(records.filter(record => record.id !== id));
-    if (user) void deleteDoc(doc(db, 'users', user.uid, 'cropRecords', id));
+    setSaving(true);
+    setSyncError('');
+    try {
+      await deleteDoc(doc(db, 'users', user.uid, 'cropRecords', id));
+    } catch {
+      setSyncError('Record was not deleted. Please retry.');
+      return;
+    } finally {
+      setSaving(false);
+    }
+    setRecords(previous => previous.filter(record => record.id !== id));
     setDeleteConfirm(null);
     showSuccess('Record deleted successfully');
     if (rec) addActivity({ type: 'logbook_delete', title: 'Crop record removed', detail: rec.cropName, color: 'red' }, user?.uid);
@@ -123,6 +158,7 @@ const FarmLogbook: React.FC = () => {
 
   return (
     <Card>
+      {syncError && <p role="alert" className="text-red-700">{syncError}</p>}
       {successMessage && (
         <div className="mb-4 p-4 bg-green-50 border border-green-200 rounded-lg flex items-center justify-between">
           <p className="text-green-800 font-medium">{successMessage}</p>
@@ -157,6 +193,7 @@ const FarmLogbook: React.FC = () => {
             {editingRecord ? 'Edit Record' : 'Add New Record'}
           </h4>
           <form onSubmit={handleSubmit} className="space-y-4">
+            <fieldset className="space-y-4" disabled={saving}>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div>
                 <label className="block text-sm font-medium text-gray-700 mb-1">
@@ -165,6 +202,7 @@ const FarmLogbook: React.FC = () => {
                 <input
                   type="text"
                   required
+                  maxLength={100}
                   value={formData.cropName}
                   onChange={(e) => setFormData({...formData, cropName: e.target.value})}
                   className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500 focus:border-green-500"
@@ -201,6 +239,7 @@ const FarmLogbook: React.FC = () => {
                   type="date"
                   required
                   value={formData.expectedHarvest}
+                  min={formData.plantingDate}
                   onChange={(e) => setFormData({...formData, expectedHarvest: e.target.value})}
                   className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500 focus:border-green-500"
                 />
@@ -212,6 +251,7 @@ const FarmLogbook: React.FC = () => {
                 <input
                   type="number"
                   step="0.01"
+                  min="0.01"
                   required
                   value={formData.area}
                   onChange={(e) => setFormData({...formData, area: e.target.value})}
@@ -259,6 +299,7 @@ const FarmLogbook: React.FC = () => {
                 Cancel
               </Button>
             </div>
+            </fieldset>
           </form>
         </div>
       )}
@@ -268,9 +309,9 @@ const FarmLogbook: React.FC = () => {
         <div className="space-y-4">
           {records.map((record) => (
             <div key={record.id} className="relative border border-gray-200 rounded-lg p-4 hover:shadow-sm transition-shadow">
-              <div className="flex items-start justify-between">
+              <div className="flex flex-col items-start justify-between gap-2 sm:flex-row">
                 <div className="flex-1">
-                  <div className="flex items-center space-x-3 mb-2">
+                  <div className="flex flex-wrap items-center gap-3 mb-2 break-all">
                     <h4 className="text-lg font-semibold text-gray-800">
                       {record.cropName}
                       {record.variety && <span className="text-gray-600"> ({record.variety})</span>}
@@ -310,12 +351,16 @@ const FarmLogbook: React.FC = () => {
                 <div className="flex gap-3 ml-4">
                   <button
                     onClick={() => handleEdit(record)}
+                    aria-label={`Edit ${record.cropName}`}
+                    disabled={saving}
                     className="px-3 py-2 min-h-12 min-w-12 text-gray-600 hover:text-green-600 hover:bg-green-50 rounded-lg transition-colors"
                   >
                     <Edit2 className="w-4 h-4" />
                   </button>
                   <button
                     onClick={() => handleDelete(record.id)}
+                    aria-label={`Delete ${record.cropName}`}
+                    disabled={saving}
                     className="px-3 py-2 min-h-12 min-w-12 text-gray-600 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors"
                   >
                     <Trash2 className="w-4 h-4" />
@@ -327,6 +372,7 @@ const FarmLogbook: React.FC = () => {
                     <div className="flex gap-2">
                       <Button
                         onClick={() => confirmDelete(record.id)}
+                        disabled={saving}
                         variant="danger"
                         size="sm"
                       >

@@ -1,7 +1,7 @@
 import express from "express";
 import logger from "../services/lib-logger.js";
-import weatherService from "../services/weatherService.js";
-import { makeCacheKey, inFlightRequests } from "../services/lib-cache.js";
+import { getHumidity, getOpenMeteoRaw, getUV } from "../services/weatherService.js";
+import { makeCacheKey, parseCoordinates, shareRequest } from "../services/lib-cache.js";
 
 const router = express.Router();
 
@@ -17,70 +17,41 @@ router.get("/", async (req, res) => {
   try {
     const { lat, lon } = req.query;
 
-    if (lat == null || lon == null) {
+    res.set("Cache-Control", "private, max-age=300");
+    if (lat == null && lon == null) {
       return res.json(generateStaticAlerts());
     }
 
-    const parsedLat = Number(lat);
-    const parsedLon = Number(lon);
-
-    if (Number.isNaN(parsedLat) || Number.isNaN(parsedLon)) {
+    const coordinates = parseCoordinates(lat, lon);
+    if (!coordinates) {
       return res.status(400).json({ error: "Invalid latitude or longitude" });
     }
 
-    const key = makeCacheKey(parsedLat, parsedLon);
+    const key = makeCacheKey(...coordinates);
 
     // Alerts cache short-circuits repeated work
     const cached = alertsCache.get(key);
     if (cached && Date.now() - cached.time < ALERT_CACHE_DURATION) {
-      logger.info("Alerts cache hit", { key });
-      res.set("Cache-Control", "public, max-age=300");
       return res.json(cached.data);
     }
 
     // Deduplicate alert generation
-    const inflightKey = `alerts_${key}`;
-    if (inFlightRequests.has(inflightKey)) {
-      logger.info("Waiting for in-flight alerts generation", { key });
-      const result = await inFlightRequests.get(inflightKey);
-      return res.json(result);
-    }
-
-    const promise = (async () => {
-      // Use shared weather service (Open-Meteo only through service)
-      const openRes = await weatherService.getOpenMeteoRaw(parsedLat, parsedLon, { days: 5 });
-      const openRaw = openRes.data;
-
-      if (!openRaw || !openRaw.current_weather || !openRaw.daily) {
-        logger.warn("Invalid Open-Meteo data for alerts", { key });
-        return generateStaticAlerts();
-      }
-
-      // Extract humidity safely
-      const localNow = new Date(
-        Date.now() + (openRaw?.utc_offset_seconds || 0) * 1000
-      );
-      const currentHourISO = localNow.toISOString().slice(0, 13);
-      const hourlyTimes = openRaw?.hourly?.time || [];
-      const humidityValues = openRaw?.hourly?.relative_humidity_2m || [];
-      const hourIndex = hourlyTimes.findIndex((t) => t.startsWith(currentHourISO));
-      const humidity = hourIndex >= 0 ? humidityValues[hourIndex] : 60;
+    const result = await shareRequest(`alerts_${key}`, async () => {
+      const [{ data: openRaw }, tmr] = await Promise.all([
+        getOpenMeteoRaw(...coordinates), getUV(...coordinates),
+      ]);
+      const humidity = getHumidity(openRaw) ?? tmr?.data?.data?.values?.humidity;
+      if (!Number.isFinite(humidity)) throw new Error("Missing current humidity");
 
       const current = openRaw.current_weather;
       const daily = openRaw.daily;
 
-      const temp = current.temperature ?? 25;
-      const windspeed = current.windspeed ?? 0;
-      const weatherCode = current.weathercode ?? 0;
-      const tomorrowRain = daily?.precipitation_sum?.[1] ?? 0;
-      const tomorrowMaxTemp = daily?.temperature_2m_max?.[1] ?? temp;
+      const temp = current.temperature;
+      const windspeed = current.windspeed;
+      const weatherCode = current.weathercode;
+      const tomorrowRain = daily.precipitation_sum[1];
 
-      // Only call Tomorrow.io when UV is actually required for alerts
-      let uvIndex = 0;
-      if (process.env.TOMORROW_KEY) {
-        const tmr = await weatherService.getUV(parsedLat, parsedLon);
-        if (tmr && tmr.data) uvIndex = tmr.data?.data?.values?.uvIndex || 0;
-      }
+      const uvIndex = tmr?.data?.data?.values?.uvIndex ?? 0;
 
       const alerts = generateWeatherAlerts({
         temp,
@@ -88,7 +59,6 @@ router.get("/", async (req, res) => {
         windspeed,
         weatherCode,
         tomorrowRain,
-        tomorrowMaxTemp,
         uvIndex,
       });
 
@@ -100,20 +70,12 @@ router.get("/", async (req, res) => {
       alertsCache.set(key, { data: alerts, time: Date.now() });
 
       return alerts;
-    })();
-
-    inFlightRequests.set(inflightKey, promise);
-    try {
-      const alerts = await promise;
-      res.set("Cache-Control", "public, max-age=300");
-      return res.json(alerts);
-    } finally {
-      inFlightRequests.delete(inflightKey);
-    }
-
-  } catch (err) {
-    logger.error("Alert route error", { message: err.message });
-    return res.json(generateStaticAlerts());
+    });
+    return res.json(result);
+  } catch {
+    logger.warn("Weather alerts unavailable");
+    res.set("Cache-Control", "no-store");
+    return res.status(503).json({ error: "Weather alerts temporarily unavailable" });
   }
 });
 
@@ -127,7 +89,6 @@ function generateWeatherAlerts({
   windspeed,
   weatherCode,
   tomorrowRain,
-  tomorrowMaxTemp,
   uvIndex,
 }) {
   const alerts = [];
@@ -239,7 +200,7 @@ function generateWeatherAlerts({
     });
   }
 
-  if (
+  if (alerts.length === 0 &&
     humidity >= 50 &&
     humidity <= 70 &&
     temp >= 20 &&
@@ -274,8 +235,8 @@ function generateWeatherAlerts({
       id: String(id++),
       type: "weather",
       severity: "info",
-      title: "All Clear",
-      message: "Weather conditions are currently favorable for farming.",
+      title: "No weather alerts",
+      message: "No monitored thresholds were exceeded. Check local conditions before field work.",
       timestamp: now,
       read: true,
     });

@@ -1,5 +1,5 @@
 export const formatDate = (date: string | Date): string => {
-  const d = new Date(date);
+  const d = new Date(typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date) ? `${date}T00:00:00` : date);
   return d.toLocaleDateString('en-US', {
     year: 'numeric',
     month: 'short',
@@ -30,7 +30,10 @@ export const getRelativeTime = (date: string | Date): string => {
 };
 
 export const getDaysDifference = (date1: string | Date, date2: string | Date): number => {
-  const d1 = new Date(date1);
-  const d2 = new Date(date2);
-  return Math.ceil((d2.getTime() - d1.getTime()) / (1000 * 60 * 60 * 24));
+  const day = (value: string | Date) => {
+    if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)) return Date.parse(value);
+    const local = new Date(value);
+    return Date.UTC(local.getFullYear(), local.getMonth(), local.getDate());
+  };
+  return (day(date2) - day(date1)) / 86400000;
 };

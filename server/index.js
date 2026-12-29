@@ -1,4 +1,4 @@
-import "dotenv/config";
+import "./config.js";
 import express from "express";
 import cors from "cors";
 import helmet from "helmet";
@@ -10,17 +10,10 @@ import weatherRoutes from "./routes/weatherRoutes.js";
 import alertRoutes from "./routes/alertRoutes.js";
 import diseaseRoutes from "./routes/diseaseRoutes.js";
 import marketRoutes from "./routes/marketRoutes.js";
-
-// ── Process-level error handlers — prevent silent crashes ─────────────────────
-process.on("uncaughtException", (err) => {
-  console.error("[UNCAUGHT EXCEPTION]", err.message, err.stack);
-});
-process.on("unhandledRejection", (reason) => {
-  console.error("[UNHANDLED REJECTION]", reason);
-});
+import { requireUser } from "./services/firebaseAuth.js";
 
 const app = express();
-app.set("trust proxy", 1);
+if (process.env.RENDER === "true" || process.env.TRUST_PROXY === "1") app.set("trust proxy", 1);
 
 // ── Security headers ─────────────────────────────────────────────────────────
 app.use(helmet());
@@ -35,21 +28,14 @@ app.use(
   })
 );
 
-// ── CORS — allow configured origins plus this project's Vercel deployments ───
+// Preview sites must be listed individually; Vercel project prefixes are not identities.
 const ALLOWED_ORIGINS = process.env.ALLOWED_ORIGINS
   ? process.env.ALLOWED_ORIGINS.split(",").map((o) => o.trim()).filter(Boolean)
-  : [];
-
-// The deployed frontend is agronex1.vercel.app. The older agro-nex project
-// name is kept for compatibility. Preview URLs follow <project>-<suffix>.
-const VERCEL_PROJECT_ORIGIN =
-  /^https:\/\/(?:agronex1|agro-nex)(?:-[a-z0-9-]+)?\.vercel\.app$/i;
+  : ["https://agronex1.vercel.app", "https://agro-nex.vercel.app"];
 
 function isAllowedOrigin(origin) {
-  if (!origin) return true;
-  if (origin === "http://localhost:5173") return true;
-  if (ALLOWED_ORIGINS.includes(origin)) return true;
-  return VERCEL_PROJECT_ORIGIN.test(origin);
+  return !origin || ALLOWED_ORIGINS.includes(origin) ||
+    (process.env.NODE_ENV !== "production" && origin === "http://localhost:5173");
 }
 
 export { isAllowedOrigin };
@@ -59,7 +45,7 @@ app.use(
     origin: (origin, callback) => {
       // Allow requests with no origin (mobile apps, curl, Render health checks)
       if (isAllowedOrigin(origin)) return callback(null, true);
-      const err = new Error(`CORS: origin ${origin} not allowed`);
+      const err = new Error("Origin not allowed");
       err.status = 403;
       callback(err);
     },
@@ -68,20 +54,19 @@ app.use(
   })
 );
 
-app.use(express.json({ limit: "512kb" }));
+app.get("/health", (_req, res) => {
+  res.set("Cache-Control", "no-store");
+  res.status(200).json({ status: "ok", ts: Date.now() });
+});
 
 // ── Request timeout middleware ────────────────────────────────────────────────
 app.use((req, res, next) => {
   const timeoutMs =
-    req.path.startsWith("/chat/stream") || req.path.startsWith("/disease")
-      ? 65000
+    /^\/(chat|disease)(\/|$)/i.test(req.path)
+      ? 70000
       : 30000;
   req.setTimeout(timeoutMs);
-  res.setTimeout(timeoutMs, () => {
-    if (!res.headersSent) {
-      res.status(408).json({ error: "Request timeout" });
-    }
-  });
+  res.setTimeout(timeoutMs);
   next();
 });
 
@@ -103,17 +88,11 @@ const aiLimiter = rateLimit({
 });
 
 // ── Routes ───────────────────────────────────────────────────────────────────
-app.use("/chat", aiLimiter, chatRoutes);
-app.use("/weather", weatherRoutes);
+app.use("/chat", aiLimiter, requireUser, express.json({ limit: "512kb" }), chatRoutes);
+app.use("/weather", express.json({ limit: "4kb" }), weatherRoutes);
 app.use("/alerts", alertRoutes);
-app.use("/disease", aiLimiter, diseaseRoutes);
+app.use("/disease", aiLimiter, requireUser, diseaseRoutes);
 app.use("/market-prices", marketRoutes);
-
-// ── Health check ─────────────────────────────────────────────────────────────
-app.get("/health", (req, res) => {
-  res.set("Cache-Control", "public, max-age=10");
-  res.status(200).json({ status: "ok", ts: Date.now() });
-});
 
 // ── 404 handler ───────────────────────────────────────────────────────────────
 app.use((req, res) => {
@@ -121,11 +100,12 @@ app.use((req, res) => {
 });
 
 // ── Global error handler — never expose stack traces in prod ─────────────────
-app.use((err, req, res, _next) => {
-  const isProd = process.env.NODE_ENV === "production";
-  console.error("[Server Error]", err.message);
-  res.status(err.status || 500).json({
-    error: isProd ? "Internal server error" : err.message,
+app.use((err, req, res, next) => {
+  if (res.headersSent) return next(err);
+  const status = err.status || 500;
+  if (status >= 500) console.error("[Server Error]", status, err.name);
+  res.status(status).json({
+    error: status === 413 ? "Request too large" : status < 500 ? "Invalid request" : "Internal server error",
   });
 });
 
@@ -134,7 +114,7 @@ const PORT = process.env.PORT || 5000;
 const server =
   process.env.NODE_ENV === "test"
     ? null
-    : app.listen(PORT, "0.0.0.0", () => {
+    : app.listen(PORT, process.env.HOST || "0.0.0.0", () => {
         console.log(`✅ AgroNex server running on port ${PORT}`);
       });
 
@@ -147,11 +127,15 @@ function gracefulShutdown(signal) {
     console.log("✅ HTTP server closed.");
     process.exit(0);
   });
-  // Force exit after 10s if connections won't drain
+  // Allow an admitted scan (5s queue + two 30s attempts) to finish.
   setTimeout(() => {
     console.error("⚠️  Forced shutdown after timeout.");
     process.exit(1);
-  }, 10000).unref();
+  }, 75000).unref();
 }
-process.on("SIGTERM", () => gracefulShutdown("SIGTERM"));
-process.on("SIGINT", () => gracefulShutdown("SIGINT"));
+if (server) {
+  server.requestTimeout = 70000;
+  server.headersTimeout = 15000;
+  process.once("SIGTERM", () => gracefulShutdown("SIGTERM"));
+  process.once("SIGINT", () => gracefulShutdown("SIGINT"));
+}

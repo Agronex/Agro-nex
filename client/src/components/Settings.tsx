@@ -108,6 +108,7 @@ function SelectRow({
         {description && <div className="text-sm text-gray-500 mt-0.5">{description}</div>}
       </div>
       <select
+        aria-label={label}
         value={value}
         onChange={(e) => onChange(e.target.value)}
         className="w-full rounded-xl border border-gray-200 bg-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-green-500"
@@ -141,15 +142,16 @@ function NumberRow({
   step?: number;
   unit?: string;
 }) {
-  const pendingValue = useRef(value);
+  const [pendingValue, setPendingValue] = useState(value);
+  useEffect(() => setPendingValue(value), [value]);
   const timer = useRef<number | undefined>();
   useEffect(() => () => {
     if (timer.current) window.clearTimeout(timer.current);
   }, []);
   const handleChange = (next: number) => {
-    pendingValue.current = next;
+    setPendingValue(next);
     window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => onChange(pendingValue.current), 400);
+    timer.current = window.setTimeout(() => onChange(next), 400);
   };
   return (
     <div className="grid md:grid-cols-[1fr_220px] gap-3 items-center py-3">
@@ -160,15 +162,16 @@ function NumberRow({
       <div className="flex items-center gap-2">
         <input
           type="range"
+          aria-label={label}
           min={min}
           max={max}
           step={step ?? 1}
-          value={value}
+          value={pendingValue}
           onChange={(e) => handleChange(Number(e.target.value))}
           className="flex-1 accent-green-600"
         />
         <div className="w-16 text-right text-sm font-semibold text-gray-700">
-          {value}
+          {pendingValue}
           {unit}
         </div>
       </div>
@@ -178,17 +181,41 @@ function NumberRow({
 
 const SettingsPanel: React.FC = () => {
   const { user } = useAuth();
-  const { settings, updateSettings, resetSettings } = useUserSettings();
+  const { settings, settingsAvailable, updateSettings, resetSettings } = useUserSettings();
   const [busy, setBusy] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
+  const revision = useRef(0);
 
   const currentUserLabel = useMemo(() => user?.displayName || user?.email || "AgroNex user", [user]);
 
-  const update = async (next: Partial<UserSettings> | ((current: UserSettings) => UserSettings)) => {
-    setStatus(null);
-    await updateSettings(next);
-    setStatus("Saved");
-    window.setTimeout(() => setStatus(null), 1800);
+  const logout = (
+    <button
+      onClick={() => void signOut(auth).catch(() => setStatus("Sign out failed. Please retry."))}
+      className="inline-flex items-center gap-2 rounded-xl bg-gray-900 px-4 py-2.5 text-white hover:bg-black"
+    >
+      <LogOut className="h-4 w-4" />
+      Logout
+    </button>
+  );
+
+  if (!settingsAvailable) {
+    return (
+      <div className="space-y-4">
+        <p role="status">{status || "Reload to access your saved preferences, export data or clear chats."}</p>
+        {logout}
+      </div>
+    );
+  }
+
+  const update = async (next: (current: UserSettings) => UserSettings) => {
+    const attempt = ++revision.current;
+    setStatus("Saving…");
+    try {
+      await updateSettings(next);
+      if (revision.current === attempt) setStatus("Saved");
+    } catch {
+      if (revision.current === attempt) setStatus("Save failed. Try again.");
+    }
   };
 
   const exportUserData = async () => {
@@ -196,10 +223,10 @@ const SettingsPanel: React.FC = () => {
     setBusy("export");
 
     try {
-      const threads = await listChatThreads(user.uid);
+      const threads = await listChatThreads(user.uid, true);
       const history = [];
       for (const thread of threads) {
-        const messages = await loadChatMessages(user.uid, thread.id);
+        const messages = await loadChatMessages(user.uid, thread.id, true);
         history.push({ thread, messages });
       }
 
@@ -221,6 +248,8 @@ const SettingsPanel: React.FC = () => {
       anchor.download = "agronex-export.json";
       anchor.click();
       URL.revokeObjectURL(url);
+    } catch {
+      setStatus("Export failed. Check your connection and retry.");
     } finally {
       setBusy(null);
     }
@@ -233,11 +262,16 @@ const SettingsPanel: React.FC = () => {
 
     setBusy("delete");
     try {
-      const threads = await listChatThreads(user.uid);
-      await Promise.all(threads.map((thread) => deleteChatThread(user.uid, thread.id)));
+      const threads = await listChatThreads(user.uid, true);
+      for (const thread of threads) await deleteChatThread(user.uid, thread.id);
       await resetSettings();
-      localStorage.removeItem(`agronex_chat_active_thread_${user.uid}`);
-      localStorage.removeItem(`agronex_chat_threads_${user.uid}`);
+      try {
+        localStorage.removeItem(`agronex_chat_active_thread_${user.uid}`);
+        localStorage.removeItem(`agronex_chat_threads_${user.uid}`);
+      } catch { /* optional cache */ }
+      setStatus("Chat history deleted and settings reset.");
+    } catch {
+      setStatus("Could not finish clearing data. Please retry.");
     } finally {
       setBusy(null);
     }
@@ -259,10 +293,10 @@ const SettingsPanel: React.FC = () => {
             </div>
             <h2 className="mt-3 text-2xl md:text-3xl font-bold">Settings</h2>
             <p className="mt-2 max-w-2xl text-sm md:text-base text-white/85">
-              Tune AgroNex for {currentUserLabel}. Changes auto-save instantly.
+              Tune AgroNex for {currentUserLabel}. Changes save automatically.
             </p>
           </div>
-          <div className="hidden md:flex flex-col items-end gap-2 text-right">
+          <div role="status" className="flex flex-col items-end gap-2 text-right">
             <div className="rounded-2xl bg-white/15 px-4 py-3 backdrop-blur">
               <div className="text-xs uppercase tracking-widest text-white/70">Status</div>
               <div className="font-semibold">{status || "Ready"}</div>
@@ -334,7 +368,7 @@ const SettingsPanel: React.FC = () => {
         />
       </SectionCard>
 
-      <SectionCard icon={<CloudSun className="h-5 w-5" />} title="Weather & location" subtitle="Choose your region and display preferences.">
+      <SectionCard icon={<CloudSun className="h-5 w-5" />} title="Weather & location" subtitle="Weather uses device location when permitted. The label only changes the display.">
         <SelectRow
           label="Units"
           description="Set weather display units."
@@ -493,32 +527,23 @@ const SettingsPanel: React.FC = () => {
           checked={settings.privacy.shareUsageData}
           onChange={(checked) => update((current) => ({ ...current, privacy: { ...current.privacy, shareUsageData: checked } }))}
         />
-        <NumberRow
-          label="Auto-delete data"
-          description="0 keeps data indefinitely; otherwise remove old chat history after N days."
-          value={settings.privacy.autoDeleteDays}
-          onChange={(value) => update((current) => ({ ...current, privacy: { ...current.privacy, autoDeleteDays: value } }))}
-          min={0}
-          max={365}
-          step={1}
-          unit="d"
-        />
+        <p className="text-sm text-gray-600">Saved conversations remain until you delete them. Clearing chat history resets preferences and keeps your privacy choices, profile, posts and farm records. Chat requests still go to the model provider when history is off.</p>
         <div className="flex flex-wrap gap-3 pt-3">
           <button
             onClick={exportUserData}
-            disabled={busy === "export"}
+            disabled={busy !== null}
             className="inline-flex items-center gap-2 rounded-xl bg-green-600 px-4 py-2.5 text-white hover:bg-green-700 disabled:opacity-60"
           >
             <Download className="h-4 w-4" />
-            Export my data
+            Export profile, settings and chats
           </button>
           <button
             onClick={clearData}
-            disabled={busy === "delete"}
+            disabled={busy !== null}
             className="inline-flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-red-700 hover:bg-red-100 disabled:opacity-60"
           >
             <Trash2 className="h-4 w-4" />
-            Delete my data
+            Clear chats and reset settings
           </button>
         </div>
       </SectionCard>
@@ -546,19 +571,13 @@ const SettingsPanel: React.FC = () => {
         />
         <div className="flex flex-wrap gap-3 pt-3">
           <button
-            onClick={resetSettings}
+            onClick={() => void resetSettings().catch(() => setStatus("Reset failed. Please retry."))}
             className="inline-flex items-center gap-2 rounded-xl border border-gray-200 bg-white px-4 py-2.5 text-gray-700 hover:bg-gray-50"
           >
             <RefreshCcw className="h-4 w-4" />
             Reset preferences
           </button>
-          <button
-            onClick={() => signOut(auth)}
-            className="inline-flex items-center gap-2 rounded-xl bg-gray-900 px-4 py-2.5 text-white hover:bg-black"
-          >
-            <LogOut className="h-4 w-4" />
-            Logout
-          </button>
+          {logout}
         </div>
       </SectionCard>
 

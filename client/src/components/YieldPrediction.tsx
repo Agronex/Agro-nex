@@ -60,7 +60,7 @@ const YieldPrediction: React.FC = () => {
           <select
             id="crop-select"
             value={cropName}
-            onChange={(e) => setCropName(e.target.value)}
+            onChange={(e) => { setCropName(e.target.value); setPrediction(null); }}
             className="flex-1 px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500 focus:border-green-500"
           >
             <option value="">Choose a crop</option>
@@ -92,22 +92,13 @@ const YieldPrediction: React.FC = () => {
               <h4 className="text-2xl font-bold text-gray-800 mb-2">
                 {prediction.expectedYield.toFixed(1)} quintals/hectare
               </h4>
-              <p className="text-gray-600">Expected yield for {prediction.cropName}</p>
-              <div className="mt-3">
-                <span className={`inline-flex items-center px-3 py-1 rounded-full text-sm font-medium ${
-                  prediction.confidence >= 80 ? 'bg-green-100 text-green-800' : 
-                  prediction.confidence >= 60 ? 'bg-yellow-100 text-yellow-800' : 
-                  'bg-red-100 text-red-800'
-                }`}>
-                  {prediction.confidence}% confidence
-                </span>
-              </div>
+              <p className="text-gray-600">Illustrative estimate for {prediction.cropName}. Local conditions are not measured.</p>
             </div>
           </div>
 
           {/* Factors Analysis */}
           <div>
-            <h4 className="font-semibold text-gray-800 mb-4">Contributing Factors</h4>
+            <h4 className="font-semibold text-gray-800 mb-4">Example growing conditions</h4>
             <div className="space-y-3">
               {Object.entries(prediction.factors).map(([factor, score]) => (
                 <div key={factor} className="flex items-center space-x-3">
@@ -164,7 +155,7 @@ const YieldPrediction: React.FC = () => {
           <BarChart3 className="w-16 h-16 text-gray-300 mx-auto mb-4" />
           <h4 className="text-lg font-semibold text-gray-600 mb-2">Select a crop to get started</h4>
           <p className="text-gray-500">
-            Choose your crop from the dropdown above to receive AI-powered yield predictions
+            Choose a crop to view a reference yield estimate.
           </p>
         </div>
       )}

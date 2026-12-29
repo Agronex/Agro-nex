@@ -48,8 +48,10 @@ jobs:
           set -euo pipefail
           test -f render.yaml
           test -f server/Dockerfile
-          ! grep -q "agronex-ml" render.yaml
-          ! grep -q "npm ci --only=production" render.yaml server/Dockerfile
+          if grep -q "agronex-ml" render.yaml || grep -q "npm ci --only=production" render.yaml server/Dockerfile; then
+            echo "::error::Obsolete deployment configuration detected."
+            exit 1
+          fi
           grep -q "npm ci --omit=dev" render.yaml
           grep -q "npm ci --omit=dev" server/Dockerfile
 
@@ -73,11 +75,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if git grep -n -I -E \
-            '-----BEGIN (RSA|OPENSSH|EC|PGP) PRIVATE KEY-----|gh[pousr]_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{20,}' \
+          if git grep -l -I -E -e \
+            '-----BEGIN ((RSA|OPENSSH|EC|ENCRYPTED) )?PRIVATE KEY-----|-----BEGIN PGP PRIVATE KEY BLOCK-----|gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{20,}' \
             -- ':!*.lock' ':!.github/workflows/ci-cd.yml'; then
             echo "::error::Potential secret value found in tracked files."
             exit 1
+          else
+            test "$?" -eq 1
           fi
 
   frontend-verify:
@@ -106,7 +110,7 @@ jobs:
         run: npm ls --all
 
       - name: Run ESLint
-        run: npm run lint
+        run: npm run lint -- --max-warnings 0
 
       - name: Run strict TypeScript compiler check
         run: npx tsc -b --noEmit
@@ -222,11 +226,11 @@ jobs:
 
       - name: Audit frontend dependencies
         working-directory: client
-        run: npm audit --omit=dev --audit-level=high
+        run: npm audit --audit-level=high
 
       - name: Audit backend dependencies
         working-directory: server
-        run: npm audit --omit=dev --audit-level=high
+        run: npm audit --audit-level=high
 
   codeql:
     if: github.event_name != 'schedule'
@@ -242,12 +246,12 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@v3
+        uses: github/codeql-action/init@v4
         with:
           languages: javascript-typescript
 
       - name: Analyze with CodeQL
-        uses: github/codeql-action/analyze@v3
+        uses: github/codeql-action/analyze@v4
 
   production-smoke-and-keepalive:
     name: Production Health, Latency & Keep-Alive Check
@@ -273,6 +277,7 @@ jobs:
         env:
           CONFIGURED_BACKEND_URL: ${{ secrets.PROD_BACKEND_URL }}
           CONFIGURED_HF_SPACE_URL: ${{ secrets.PROD_DISEASE_API_URL }}
+          CONFIGURED_FRONTEND_URL: ${{ secrets.PROD_FRONTEND_URL }}
         shell: bash
         run: |
           set -euo pipefail
@@ -282,6 +287,9 @@ jobs:
           if [[ -n "$CONFIGURED_HF_SPACE_URL" ]]; then
             echo "hf_space=${CONFIGURED_HF_SPACE_URL%/}" >> "$GITHUB_OUTPUT"
           fi
+          if [[ -n "$CONFIGURED_FRONTEND_URL" ]]; then
+            echo "frontend=${CONFIGURED_FRONTEND_URL%/}" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Ping Render backend and measure latency
         env:
@@ -289,24 +297,38 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          curl --fail --silent --show-error \
+          body="$(mktemp)"
+          trap 'rm -f "$body"' EXIT
+          curl --fail --silent --show-error --output "$body" \
             --retry 3 --retry-delay 5 --max-time 60 \
             --write-out '\nHTTP %{http_code} in %{time_total}s\n' \
             "$BACKEND_URL/health"
+          jq -e '.status == "ok"' "$body" > /dev/null
 
       - name: Ping Hugging Face ML Space
         if: steps.urls.outputs.hf_space != ''
         env:
           HF_SPACE_URL: ${{ steps.urls.outputs.hf_space }}
+        shell: bash
         run: |
+          set -euo pipefail
           curl --fail --silent --show-error \
             --retry 2 --retry-delay 5 --max-time 90 \
-            "$HF_SPACE_URL/health"
+            "$HF_SPACE_URL/health" | jq -e '.status == "ok" and (.classes | type == "number" and . > 0)' > /dev/null
+
+      - name: Check Vercel market function
+        if: steps.urls.outputs.frontend != ''
+        env:
+          FRONTEND_URL: ${{ steps.urls.outputs.frontend }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --max-time 30 \
+            "$FRONTEND_URL/api/market-prices" | jq -e '.records | type == "array"' > /dev/null
 
       - name: Smoke test alerts and five-day weather
         env:
           BACKEND_URL: ${{ steps.urls.outputs.backend }}
-          IS_SCHEDULED: ${{ github.event_name == 'schedule' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -335,14 +357,8 @@ jobs:
           done
 
           if [[ "$weather_ok" -ne 1 ]]; then
-            if [[ "$IS_SCHEDULED" == "true" ]]; then
-              echo "::warning::/weather did not return at least 5 forecast entries after retries during scheduled keep-alive."
-              cat "$weather"
-            else
-              echo "::error::/weather did not return at least 5 forecast entries after retries."
-              cat "$weather"
-              exit 1
-            fi
+            echo "::error::/weather did not return at least 5 forecast entries after retries."
+            exit 1
           fi
 
       - name: Report scheduled check context

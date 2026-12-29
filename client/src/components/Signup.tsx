@@ -1,6 +1,7 @@
 import React, { useState } from "react";
-import { createUserWithEmailAndPassword, updateProfile, signInWithPopup } from "firebase/auth";
-import { auth, db, googleProvider } from "../firebase";
+import { createUserWithEmailAndPassword, updateProfile } from "firebase/auth";
+import { auth, db } from "../firebase";
+import { signInWithGoogle } from "../services/googleSignIn";
 import { motion, AnimatePresence } from "framer-motion";
 import Login from "./Login";
 import farmImg from "../images/farm2.jpg";
@@ -37,7 +38,7 @@ const Signup: React.FC = () => {
   const mapFirebaseError = (err: any): string => {
     if (err.code === "auth/email-already-in-use") return "Email is already registered";
     if (err.code === "auth/weak-password") return "Password is too weak";
-    return err.message;
+    return "Could not finish account setup. Check your connection and try signing in.";
   };
 
   const validateForm = () => {
@@ -60,12 +61,12 @@ const Signup: React.FC = () => {
     setError("");
     setLoading(true);
     try {
-      const userCredential = await createUserWithEmailAndPassword(auth, email, password);
+      const userCredential = await createUserWithEmailAndPassword(auth, email.trim(), password);
       const user = userCredential.user;
-      await updateProfile(user, { displayName: username });
+      await updateProfile(user, { displayName: username.trim() });
       await setDoc(doc(db, "users", user.uid), {
-        username,
-        email,
+        username: username.trim(),
+        email: email.trim(),
         createdAt: new Date(),
         profileImage: "",
         bio: "",
@@ -82,19 +83,10 @@ const Signup: React.FC = () => {
     setError("");
     setGoogleLoading(true);
     try {
-      const result = await signInWithPopup(auth, googleProvider);
-      const user = result.user;
-      // Create Firestore doc if first-time Google user
-      await setDoc(doc(db, "users", user.uid), {
-        username: user.displayName || "Farmer",
-        email: user.email || "",
-        createdAt: new Date(),
-        profileImage: user.photoURL || "",
-        bio: "",
-      }, { merge: true }); // merge:true prevents overwrite on subsequent logins
+      await signInWithGoogle();
     } catch (err: any) {
       if (err.code !== "auth/popup-closed-by-user") {
-        setError(err.message || "Google sign-up failed. Please try again.");
+        setError("Google sign-up failed. Please try again.");
       }
       setGoogleLoading(false);
     }
@@ -175,7 +167,7 @@ const Signup: React.FC = () => {
               </div>
 
               <form onSubmit={(e) => { e.preventDefault(); handleSignup(); }} className="space-y-4">
-                <Input id="username" type="text" placeholder="Enter your username" label="Username"
+                <Input id="username" type="text" maxLength={100} placeholder="Enter your username" label="Username"
                   value={username} onChange={(e) => { setUsername(e.target.value); setUsernameError(""); }}
                   disabled={loading} error={usernameError} required />
 

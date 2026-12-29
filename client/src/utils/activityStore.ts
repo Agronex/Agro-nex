@@ -22,7 +22,8 @@ export function getRecentActivity(uid?: string | null): ActivityEvent[] {
   try {
     const raw = localStorage.getItem(getStorageKey(uid));
     if (!raw) return [];
-    return JSON.parse(raw) as ActivityEvent[];
+    const events = JSON.parse(raw);
+    return Array.isArray(events) ? events.filter(event => typeof event?.title === 'string' && typeof event.detail === 'string') : [];
   } catch {
     return [];
   }

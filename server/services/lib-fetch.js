@@ -4,7 +4,6 @@
    - logs via logger
 */
 
-import fetch from "node-fetch";
 import logger from "./lib-logger.js";
 
 // Never write credentials (Tomorrow.io apikey, tokens, etc.) to logs.
@@ -40,54 +39,30 @@ function jitter(baseMs) {
 }
 
 export default async function fetchWithRetry(url, { timeout = 5000, retries = 1, fetchOptions = {} } = {}) {
-  let attempt = 0;
-  let lastErr = null;
-
-  while (attempt <= retries) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeout);
-
+  for (let attempt = 0; ; attempt++) {
+    let wait = jitter(150 * 2 ** attempt);
     try {
-      const res = await fetch(url, { signal: controller.signal, ...fetchOptions });
-      clearTimeout(timer);
-
-      // Treat 502/503/504 as retryable
-      if ((res.status >= 500 && res.status < 600) && attempt < retries) {
-        logger.warn("Retrying fetch due to server error", { url: redactUrl(url), status: res.status, attempt });
-        await delay(jitter(100 * 2 ** attempt));
-        attempt++;
-        continue;
+      // The signal remains active while callers read the response body.
+      const deadline = AbortSignal.timeout(timeout);
+      const res = await fetch(url, {
+        ...fetchOptions, redirect: "error",
+        signal: fetchOptions.signal ? AbortSignal.any([deadline, fetchOptions.signal]) : deadline,
+      });
+      if (attempt >= retries || (res.status !== 429 && res.status < 500)) return res;
+      const retryAfter = res.headers.get("retry-after");
+      if (retryAfter) {
+        const ms = Number.isFinite(Number(retryAfter)) ? Number(retryAfter) * 1000 : Date.parse(retryAfter) - Date.now();
+        if (ms > 4000) return res;
+        if (ms > 0) wait = ms;
       }
-
-      return res;
+      await res.body?.cancel();
+      logger.warn("Retrying upstream request", { status: res.status, attempt });
     } catch (err) {
-      clearTimeout(timer);
-      lastErr = err;
-
-      if (err.name === "AbortError") {
-        logger.warn("Fetch timeout", { url: redactUrl(url), attempt, timeout });
-      } else {
-        logger.warn("Fetch error", { url: redactUrl(url), attempt, msg: redactText(err.message) });
-      }
-
-      if (attempt < retries) {
-        logger.info("Retrying fetch", { url: redactUrl(url), attempt });
-        await delay(jitter(150 * 2 ** attempt));
-        attempt++;
-        continue;
-      }
-
-      // No more retries
-      if (lastErr) lastErr.message = redactText(lastErr.message);
-      throw lastErr;
+      if (attempt >= retries || fetchOptions.signal?.aborted) throw new Error("Upstream request failed");
+      logger.warn("Retrying upstream request", { error: err.name, attempt });
     }
+    await delay(wait);
   }
-
-  if (lastErr) {
-    lastErr.message = redactText(lastErr.message);
-    throw lastErr;
-  }
-  throw new Error("Failed to fetch");
 }
 
 export { redactUrl, redactText };

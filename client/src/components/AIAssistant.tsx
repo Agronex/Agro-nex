@@ -13,7 +13,6 @@ import {
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeSanitize from "rehype-sanitize";
-import { fetchWithTimeout } from "../utils/fetchWithTimeout";
 import { BACKEND_URL } from "../config/backend";
 import { useAuth } from "../contexts/AuthContext";
 import { useUserSettings } from "../contexts/UserSettingsContext";
@@ -40,9 +39,12 @@ function normalizeText(text: string) {
   return text.split("\u0000").join("").trim();
 }
 
-function assistantPrompt(settingsTone: string, responseLength: string, practicalBias: boolean) {
-  return `Preference note: respond in a ${settingsTone} tone, keep answers ${responseLength}, and ${practicalBias ? "focus on practical farm actions" : "balance practical and explanatory detail"}.`;
-}
+const Answer = React.memo(({ content }: { content: string }) => (
+  <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeSanitize]} disallowedElements={["img"]}>
+    {content}
+  </ReactMarkdown>
+));
+Answer.displayName = "Answer";
 
 async function readSseStream(
   response: Response,
@@ -61,7 +63,7 @@ async function readSseStream(
     if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
 
     const { done, value } = await reader.read();
-    if (done) break;
+    if (done) throw new Error("Chat stream ended before the reply was complete.");
 
     buffer += decoder.decode(value, { stream: true });
 
@@ -100,7 +102,7 @@ async function readSseStream(
 const AIAssistantPopup: React.FC = () => {
   const { user } = useAuth();
   const { settings } = useUserSettings();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(true);
   const [threads, setThreads] = useState<ChatThread[]>([]);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [messages, setMessages] = useState<DisplayMessage[]>([]);
@@ -116,6 +118,7 @@ const AIAssistantPopup: React.FC = () => {
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const launcherRef = useRef<HTMLButtonElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  useEffect(() => () => abortRef.current?.abort(), []);
 
   const currentThread = useMemo(
     () => threads.find((thread) => thread.id === activeThreadId) || null,
@@ -155,7 +158,8 @@ const AIAssistantPopup: React.FC = () => {
 
       setThreads(loadedThreads);
 
-      const storedThreadId = localStorage.getItem(ACTIVE_THREAD_KEY(user.uid));
+      let storedThreadId: string | null = null;
+      try { storedThreadId = localStorage.getItem(ACTIVE_THREAD_KEY(user.uid)); } catch { /* optional cache */ }
       const firstThread = loadedThreads.find((thread) => thread.id === storedThreadId) || loadedThreads[0];
 
       if (firstThread) {
@@ -167,14 +171,12 @@ const AIAssistantPopup: React.FC = () => {
         setThreads([created]);
         setActiveThreadId(created.id);
         setThreadTitleDraft(created.title);
-        localStorage.setItem(ACTIVE_THREAD_KEY(user.uid), created.id);
       }
     };
 
     hydrate()
-      .catch((error) => {
-        console.error("Failed to load chat threads:", error);
-        setChatError("Could not load conversations.");
+      .catch(() => {
+        if (!cancelled) setChatError("Could not load conversations.");
       })
       .finally(() => {
         if (!cancelled) setLoadingThreads(false);
@@ -186,19 +188,18 @@ const AIAssistantPopup: React.FC = () => {
   }, [settings.privacy.saveChatHistory, user]);
 
   useEffect(() => {
-    if (!user || !activeThreadId) return;
+    if (!user || !activeThreadId || !settings.privacy.saveChatHistory) return;
 
     let cancelled = false;
     setLoadingMessages(true);
+    setMessages([]);
 
     loadChatMessages(user.uid, activeThreadId)
       .then((loadedMessages) => {
         if (cancelled) return;
         setMessages(loadedMessages);
       })
-      .catch((error) => {
-        console.error("Failed to load chat messages:", error);
-      })
+      .catch(() => { if (!cancelled) setChatError("Could not load conversation."); })
       .finally(() => {
         if (!cancelled) setLoadingMessages(false);
       });
@@ -206,7 +207,7 @@ const AIAssistantPopup: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [activeThreadId, user]);
+  }, [activeThreadId, user, settings.privacy.saveChatHistory]);
 
   useEffect(() => {
     if (currentThread && !editingTitle) {
@@ -215,26 +216,24 @@ const AIAssistantPopup: React.FC = () => {
   }, [currentThread, editingTitle]);
 
   useEffect(() => {
-    if (user && activeThreadId) {
-      localStorage.setItem(ACTIVE_THREAD_KEY(user.uid), activeThreadId);
+    if (user && activeThreadId && settings.privacy.saveChatHistory) {
+      try { localStorage.setItem(ACTIVE_THREAD_KEY(user.uid), activeThreadId); } catch { /* optional cache */ }
     }
-  }, [activeThreadId, user]);
+  }, [activeThreadId, user, settings.privacy.saveChatHistory]);
 
   const buildConversation = useCallback(
     (extraUserMessage?: string) => {
-      const systemNote = assistantPrompt(settings.ai.tone, settings.ai.responseLength, settings.ai.practicalBias);
       const history = messages
         .filter((message) => message.role === "user" || message.role === "assistant")
         .slice(-settings.ai.memoryDepth)
         .map((message) => ({ role: message.role, content: message.content }));
 
-      const convo = [{ role: "system" as const, content: systemNote }, ...history];
       if (extraUserMessage) {
-        convo.push({ role: "user" as const, content: extraUserMessage });
+        history.push({ role: "user" as const, content: extraUserMessage });
       }
-      return convo;
+      return history;
     },
-    [messages, settings.ai.memoryDepth, settings.ai.practicalBias, settings.ai.responseLength, settings.ai.tone],
+    [messages, settings.ai.memoryDepth],
   );
 
   const updateThreadList = useCallback((threadId: string, updates: Partial<ChatThread>) => {
@@ -251,71 +250,84 @@ const AIAssistantPopup: React.FC = () => {
   }, []);
 
   const handleCreateThread = useCallback(async () => {
-    if (!user) return;
-    if (threads.length >= 20) {
-      const oldest = threads[threads.length - 1];
-      if (oldest) {
-        await deleteChatThread(user.uid, oldest.id);
-      }
+    if (!user || sending) return;
+    if (!settings.privacy.saveChatHistory) {
+      setMessages([]);
+      setChatError(null);
+      return;
     }
-    const thread = await createChatThread(user.uid, "New conversation");
+    if (threads.length >= 20) {
+      setChatError("You have 20 conversations. Delete one before starting another.");
+      setThreadMenuOpen(true);
+      return;
+    }
+    setLoadingThreads(true);
+    const thread = await createChatThread(user.uid, "New conversation").finally(() => setLoadingThreads(false));
+    setChatError(null);
     setThreads((prev) => [thread, ...prev].slice(0, 20));
     setActiveThreadId(thread.id);
     setMessages([]);
     setThreadTitleDraft(thread.title);
     setEditingTitle(false);
     setThreadMenuOpen(false);
-  }, [threads, user]);
+  }, [threads, user, sending, settings.privacy.saveChatHistory]);
 
   const handleThreadSelect = useCallback(
     async (threadId: string) => {
-      if (threadId === activeThreadId) return;
+      if (threadId === activeThreadId || sending) return;
+      setMessages([]);
       setActiveThreadId(threadId);
       setEditingTitle(false);
       setThreadMenuOpen(false);
       setChatError(null);
     },
-    [activeThreadId],
+    [activeThreadId, sending],
   );
 
   const handleRenameThread = useCallback(async () => {
-    if (!user || !activeThreadId) return;
+    if (!user || !activeThreadId || !settings.privacy.saveChatHistory || sending) return;
     const title = previewTitle(threadTitleDraft);
     setThreadTitleDraft(title);
     await renameChatThread(user.uid, activeThreadId, title);
     updateThreadList(activeThreadId, { title });
     setEditingTitle(false);
-  }, [activeThreadId, threadTitleDraft, updateThreadList, user]);
+  }, [activeThreadId, threadTitleDraft, updateThreadList, user, settings.privacy.saveChatHistory, sending]);
 
   const handleDeleteThread = useCallback(async (threadId: string) => {
-    if (!user) return;
+    if (!user || sending || !settings.privacy.saveChatHistory) return;
     const ok = window.confirm("Delete this chat thread?");
     if (!ok) return;
 
-    await deleteChatThread(user.uid, threadId);
+    setLoadingThreads(true);
+    await deleteChatThread(user.uid, threadId).finally(() => setLoadingThreads(false));
     const remaining = threads.filter((thread) => thread.id !== threadId);
     setThreads(remaining);
 
     if (threadId === activeThreadId) {
+      setMessages([]);
+      setActiveThreadId(null);
       if (remaining.length > 0) {
         setActiveThreadId(remaining[0].id);
         setThreadTitleDraft(remaining[0].title);
       } else {
-        const created = await createChatThread(user.uid, "New conversation");
+        setLoadingThreads(true);
+        const created = await createChatThread(user.uid, "New conversation").finally(() => setLoadingThreads(false));
         setThreads([created]);
         setActiveThreadId(created.id);
         setThreadTitleDraft(created.title);
       }
     }
-  }, [activeThreadId, threads, user]);
+  }, [activeThreadId, threads, user, sending, settings.privacy.saveChatHistory]);
 
   const persistAssistantResponse = useCallback(async (threadId: string, content: string) => {
     if (!user) return;
     if (!settings.privacy.saveChatHistory) {
-    setMessages((prev) => prev.map((message) => message.id === "pending-assistant"
-      ? { ...message, content: normalizeText(content), pending: false }
-      : message));
-    return;
+      const reply: DisplayMessage = {
+        id: `assistant-${Date.now()}`, role: "assistant", content: normalizeText(content),
+        timestamp: new Date().toISOString(),
+      };
+      setMessages(prev => [...prev.filter(m => m.id !== "pending-assistant"), reply]);
+      return;
     }
     const saved = await appendChatMessage(user.uid, threadId, {
       role: "assistant",
@@ -333,108 +345,14 @@ const AIAssistantPopup: React.FC = () => {
     });
   }, [settings.privacy.saveChatHistory, updateThreadList, user]);
 
-  const sendNonStreaming = useCallback(
-    async (threadId: string, userText: string) => {
-      const payload = {
-        messages: buildConversation(userText),
-        options: {
-          temperature: settings.ai.temperature,
-          maxTokens: settings.ai.maxTokens,
-          tone: settings.ai.tone,
-          responseLength: settings.ai.responseLength,
-          practicalBias: settings.ai.practicalBias,
-        },
-      };
-
-      const response = await fetchWithTimeout(
-        `${BACKEND_URL}/chat`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payload),
-        },
-        90_000,
-      );
-
-      if (!response.ok) {
-        const error = await response.json().catch(() => ({}));
-        throw new Error(error?.details || error?.error || "AI service error");
-      }
-
-      const data = await response.json();
-      const reply = normalizeText(data.reply ?? "I couldn't generate a response.");
-      await persistAssistantResponse(threadId, reply);
-    },
-    [buildConversation, persistAssistantResponse, settings.ai.maxTokens, settings.ai.practicalBias, settings.ai.responseLength, settings.ai.temperature, settings.ai.tone],
-  );
-
-  const sendStreaming = useCallback(
-    async (threadId: string, userText: string) => {
-      const controller = new AbortController();
-      abortRef.current = controller;
-      const timeoutId = window.setTimeout(() => controller.abort(), 90_000);
-
-      const pendingId = "pending-assistant";
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: pendingId,
-          role: "assistant",
-          content: "",
-          timestamp: new Date().toISOString(),
-          pending: true,
-        },
-      ]);
-
-      try {
-        const response = await fetch(`${BACKEND_URL}/chat/stream`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            messages: buildConversation(userText),
-            options: {
-              temperature: settings.ai.temperature,
-              maxTokens: settings.ai.maxTokens,
-              tone: settings.ai.tone,
-              responseLength: settings.ai.responseLength,
-              practicalBias: settings.ai.practicalBias,
-            },
-          }),
-          signal: controller.signal,
-        });
-
-        if (!response.ok) {
-          const error = await response.json().catch(() => ({}));
-          throw new Error(error?.details || error?.error || "AI stream error");
-        }
-
-        let assistantText = "";
-        await readSseStream(
-          response,
-          (token) => {
-            assistantText += token;
-            setMessages((prev) =>
-              prev.map((message) =>
-                message.id === pendingId ? { ...message, content: assistantText } : message,
-              ),
-            );
-          },
-          controller.signal,
-        );
-
-        await persistAssistantResponse(threadId, assistantText);
-      } finally {
-        window.clearTimeout(timeoutId);
-      }
-    },
-    [buildConversation, persistAssistantResponse, settings.ai.maxTokens, settings.ai.practicalBias, settings.ai.responseLength, settings.ai.temperature, settings.ai.tone],
-  );
-
   const sendMessage = useCallback(
     async (text?: string) => {
       const trimmed = normalizeText(text ?? inputMessage);
-      if (!trimmed || sending || !user || !activeThreadId) return;
+      if (!trimmed || sending || loadingMessages || loadingThreads || !user || !activeThreadId || abortRef.current) return;
 
+      const controller = new AbortController();
+      abortRef.current = controller;
+      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(90000)]);
       setSending(true);
       setChatError(null);
 
@@ -465,14 +383,36 @@ const AIAssistantPopup: React.FC = () => {
           updateThreadList(activeThreadId, { title });
         }
 
-        if (settings.ai.streamingEnabled) {
-          await sendStreaming(activeThreadId, trimmed);
-        } else {
-          await sendNonStreaming(activeThreadId, trimmed);
+        signal.throwIfAborted();
+        const streaming = settings.ai.streamingEnabled;
+        const response = await fetch(`${BACKEND_URL}/chat${streaming ? "/stream" : ""}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${await user.getIdToken()}` },
+          body: JSON.stringify({ messages: buildConversation(trimmed), options: settings.ai }),
+          redirect: "error",
+          signal,
+        });
+        if (!response.ok) {
+          const error = await response.json().catch(() => ({}));
+          throw new Error(error.error || "AI service unavailable.");
         }
+        let reply = "";
+        if (streaming) {
+          const id = "pending-assistant";
+          setMessages(prev => [...prev, { id, role: "assistant", content: "", timestamp: new Date().toISOString(), pending: true }]);
+          await readSseStream(response, token => {
+            reply += token;
+            const content = reply;
+            setMessages(prev => prev.map(m => m.id === id ? { ...m, content } : m));
+          }, signal);
+        } else {
+          reply = (await response.json()).reply;
+        }
+        signal.throwIfAborted();
+        if (!reply?.trim()) throw new Error("The model returned an empty reply.");
+        await persistAssistantResponse(activeThreadId, reply);
       } catch (error) {
-        console.error("Chat send error:", error);
-        setChatError(error instanceof Error ? error.message : "Could not send your message.");
+        if (!controller.signal.aborted) setChatError(error instanceof Error ? error.message : "Could not send your message.");
         setMessages((prev) => prev.filter((message) => message.id !== "pending-assistant"));
       } finally {
         abortRef.current = null;
@@ -484,10 +424,12 @@ const AIAssistantPopup: React.FC = () => {
       currentThread,
       inputMessage,
       messages,
-      sendNonStreaming,
-      sendStreaming,
+      buildConversation,
+      persistAssistantResponse,
+      loadingMessages,
+      loadingThreads,
       sending,
-      settings.ai.streamingEnabled,
+      settings.ai,
       settings.privacy.saveChatHistory,
       user,
       updateThreadList,
@@ -496,8 +438,6 @@ const AIAssistantPopup: React.FC = () => {
 
   const stopStreaming = useCallback(() => {
     abortRef.current?.abort();
-    abortRef.current = null;
-    setSending(false);
   }, []);
 
   return (
@@ -551,7 +491,7 @@ const AIAssistantPopup: React.FC = () => {
               {editingTitle ? (
                 <form className="flex min-w-0 flex-1 items-center gap-2" onSubmit={(event) => {
                   event.preventDefault();
-                  void handleRenameThread();
+                  void handleRenameThread().catch(() => setChatError("Could not rename conversation."));
                 }}>
                   <input
                     value={threadTitleDraft}
@@ -572,6 +512,7 @@ const AIAssistantPopup: React.FC = () => {
                     type="button"
                     onClick={() => setThreadMenuOpen((value) => !value)}
                     aria-label="Conversations"
+                    disabled={sending || loadingThreads || !settings.privacy.saveChatHistory}
                     aria-expanded={threadMenuOpen}
                     className="flex min-h-10 min-w-0 items-center gap-2 rounded-lg px-2 text-left text-sm font-medium hover:bg-slate-100 dark:hover:bg-slate-700"
                   >
@@ -586,6 +527,7 @@ const AIAssistantPopup: React.FC = () => {
                         setEditingTitle(true);
                       }}
                       aria-label="Rename conversation"
+                      disabled={sending || loadingThreads}
                       className="grid size-10 shrink-0 place-items-center rounded-lg text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-700"
                     >
                       <PencilLine className="size-4" aria-hidden="true" />
@@ -593,7 +535,8 @@ const AIAssistantPopup: React.FC = () => {
                   )}
                   <button
                     type="button"
-                    onClick={handleCreateThread}
+                    onClick={() => void handleCreateThread().catch(() => setChatError("Could not create conversation."))}
+                    disabled={sending || loadingThreads}
                     aria-label="New conversation"
                     className="ml-auto flex min-h-10 shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 px-3 text-sm font-medium hover:bg-slate-100 dark:border-slate-600 dark:hover:bg-slate-700"
                   >
@@ -633,7 +576,7 @@ const AIAssistantPopup: React.FC = () => {
                           </button>
                           <button
                             type="button"
-                            onClick={() => void handleDeleteThread(thread.id)}
+                            onClick={() => void handleDeleteThread(thread.id).catch(() => setChatError("Could not finish deleting conversation."))}
                             className="grid size-10 shrink-0 place-items-center rounded-lg text-slate-600 hover:bg-red-50 hover:text-red-700 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-red-300"
                             aria-label={`Delete ${thread.title}`}
                           >
@@ -648,7 +591,7 @@ const AIAssistantPopup: React.FC = () => {
             </div>
 
             <div ref={containerRef} className="min-h-0 flex-1 space-y-3 overflow-y-auto bg-slate-50 px-4 py-4 dark:bg-slate-900">
-              {loadingMessages ? (
+              {loadingMessages || loadingThreads ? (
                 <p role="status" className="py-6 text-center text-sm text-slate-600 dark:text-slate-300">Loading conversation…</p>
               ) : messages.length === 0 ? (
                 <div className="flex h-full flex-col items-center justify-center px-4 text-center">
@@ -669,9 +612,7 @@ const AIAssistantPopup: React.FC = () => {
                     >
                       {message.role === "assistant" ? (
                         <div className="overflow-x-auto [&_a]:underline [&_code]:break-all [&_ol]:list-decimal [&_p+p]:mt-2 [&_ul]:list-disc [&_ol]:pl-5 [&_ul]:pl-5">
-                          <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeSanitize]}>
-                            {message.content || (message.pending ? "…" : "")}
-                          </ReactMarkdown>
+                          <Answer content={message.content || (message.pending ? "…" : "")} />
                         </div>
                       ) : (
                         <p className="whitespace-pre-wrap">{message.content}</p>
@@ -700,6 +641,7 @@ const AIAssistantPopup: React.FC = () => {
               )}
               <div className="flex items-end gap-2">
                 <textarea
+                  maxLength={2000}
                   value={inputMessage}
                   onChange={(event) => setInputMessage(event.target.value)}
                   onKeyDown={(event) => {
@@ -716,7 +658,7 @@ const AIAssistantPopup: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => void sendMessage()}
-                  disabled={sending || !inputMessage.trim()}
+                  disabled={sending || loadingThreads || loadingMessages || !activeThreadId || !inputMessage.trim()}
                   aria-label="Send message"
                   className="grid size-11 shrink-0 place-items-center rounded-lg bg-green-800 text-white hover:bg-green-900 focus-visible:ring-2 focus-visible:ring-green-600 disabled:cursor-not-allowed disabled:opacity-50"
                 >

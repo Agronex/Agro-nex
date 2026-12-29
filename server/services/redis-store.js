@@ -1,10 +1,10 @@
 /* Redis-backed store with in-process fallback
    - If REDIS_URL provided, uses Redis for cache and distributed lock
-   - Exposes: getCached(key), setCached(key, data, ttlMs), acquireLock(lockKey, ttlMs), releaseLock(lockKey), waitForKey(key, timeoutMs)
+   - Exposes: getCached(key), setCached(key, data, ttlMs), acquireLock(lockKey, ttlMs), releaseLock(lockKey, token), waitForKey(key, timeoutMs)
    - Keys are strings and values stored as JSON
 */
 
-import { v4 as uuidv4 } from "uuid";
+import { randomUUID } from "node:crypto";
 import Redis from "ioredis";
 import logger from "./lib-logger.js";
 
@@ -20,12 +20,13 @@ if (REDIS_URL) {
         if (times > 20) return null; // stop after 20 attempts
         return Math.min(times * 200, 5000);
       },
-      maxRetriesPerRequest: 3,
+      maxRetriesPerRequest: 1,
+      commandTimeout: 1000,
+      enableOfflineQueue: false,
       enableReadyCheck: true,
       lazyConnect: false,
     });
-    usingRedis = true;
-    redis.on("error", (e) => logger.warn("Redis error", { message: e.message }));
+    redis.on("error", () => logger.warn("Redis connection error"));
     redis.on("close", () => {
       logger.warn("Redis connection closed — falling back to in-memory");
       usingRedis = false;
@@ -43,7 +44,7 @@ if (REDIS_URL) {
     })();
     logger.info("Redis: configured", { host: safeRedisHost });
   } catch (e) {
-    logger.warn("Redis init failed, falling back to in-memory", { message: e.message });
+    logger.warn("Redis init failed, falling back to in-memory");
     redis = null;
     usingRedis = false;
   }
@@ -52,7 +53,6 @@ if (REDIS_URL) {
 // In-memory fallback with LRU eviction
 const MAX_MEMORY_CACHE_SIZE = 200;
 const memCache = new Map();
-const memLocks = new Map();
 
 /** Evict oldest entries when memCache exceeds MAX_MEMORY_CACHE_SIZE */
 function evictIfNeeded() {
@@ -89,7 +89,7 @@ export async function getCached(key) {
         return null;
       }
     } catch (e) {
-      logger.warn("Redis getCached failed, falling back to in-memory", { key, message: e.message });
+      logger.warn("Redis read failed, falling back to in-memory");
     }
   }
 
@@ -106,14 +106,13 @@ export async function getCached(key) {
 }
 
 export async function setCached(key, data, ttlMs) {
-  const raw = JSON.stringify(data);
   if (usingRedis) {
     try {
       const seconds = Math.ceil((ttlMs || 600000) / 1000);
-      await redis.set(key, raw, "EX", seconds);
+      await redis.set(key, JSON.stringify(data), "EX", seconds);
       return;
     } catch (e) {
-      logger.warn("Redis setCached failed, falling back to in-memory", { key, message: e.message });
+      logger.warn("Redis write failed, falling back to in-memory");
     }
   }
 
@@ -122,40 +121,34 @@ export async function setCached(key, data, ttlMs) {
 }
 
 export async function acquireLock(lockKey, ttlMs) {
-  if (usingRedis) {
-    const token = uuidv4();
+  if (!usingRedis) return null;
+  try {
+    const token = randomUUID();
     const ok = await redis.set(lockKey, token, "NX", "PX", Math.max(1000, ttlMs || 10000));
     return ok ? token : null;
+  } catch {
+    logger.warn("Redis lock unavailable; using local deduplication");
+    return null;
   }
-
-  if (memLocks.has(lockKey)) return null;
-  const token = uuidv4();
-  memLocks.set(lockKey, token);
-  // auto-release
-  setTimeout(() => {
-    if (memLocks.get(lockKey) === token) memLocks.delete(lockKey);
-  }, Math.max(1000, ttlMs || 10000));
-  return token;
 }
 
 export async function releaseLock(lockKey, token) {
   if (usingRedis) {
-    // Best-effort release (no Lua script for brevity)
     try {
-      const val = await redis.get(lockKey);
-      if (val === token) await redis.del(lockKey);
-    } catch (e) {
-      logger.warn("Failed to release redis lock", { lockKey, message: e.message });
+      // The lease may have expired and been acquired by another instance.
+      await redis.eval(
+        "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
+        1, lockKey, token,
+      );
+    } catch {
+      logger.warn("Failed to release Redis lock");
     }
-    return;
   }
-
-  if (memLocks.get(lockKey) === token) memLocks.delete(lockKey);
 }
 
 export async function waitForKey(key, timeoutMs = 10000, pollMs = 200) {
   const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
+  while (usingRedis && Date.now() - start < timeoutMs) {
     const value = await getCached(key);
     if (value != null) return value;
     await new Promise((r) => setTimeout(r, pollMs));

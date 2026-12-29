@@ -5,9 +5,13 @@ import { getWeatherData } from '../services/weatherService';
 import LoadingSpinner from './LoadingSpinner';
 import { getTimeAgo } from '../utils/timeUtils';
 import { useUserSettings } from '../contexts/UserSettingsContext';
+import { useAuth } from '../contexts/AuthContext';
+import { getIrrigationAdvice } from '../utils/irrigationUtils';
 
 const WeatherWidget: React.FC = () => {
   const { settings } = useUserSettings();
+  const { user } = useAuth();
+  const { latitude, longitude } = settings.weather;
   const [weather, setWeather] = useState<WeatherData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -17,7 +21,8 @@ const WeatherWidget: React.FC = () => {
     setLoading(true);
     setError(null);
     try {
-      const data = await getWeatherData();
+      if (!user) return;
+      const data = await getWeatherData(user.uid, latitude ?? undefined, longitude ?? undefined);
       setWeather(data);
       setLastUpdated(new Date());
     } catch (err) {
@@ -27,7 +32,7 @@ const WeatherWidget: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [user, latitude, longitude]);
 
   useEffect(() => {
     fetchWeather();
@@ -84,17 +89,6 @@ const WeatherWidget: React.FC = () => {
     }
   };
 
-  const getIrrigationAdvice = () => {
-    if (!weather) return '';
-    const temp = display?.temperature ?? weather.temperature;
-    const tempUnit = display?.unit.temp ?? '°C';
-    
-    if (weather.rainfall > 5) return 'Skip irrigation - sufficient natural rainfall';
-    if (weather.humidity > 80) return 'Reduce irrigation frequency';
-    if (weather.temperature > 30) return `Increase irrigation, water early morning (${temp}${tempUnit})`;
-    return 'Normal irrigation schedule recommended';
-  };
-
   if (loading) {
     return (
       <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-6">
@@ -144,7 +138,8 @@ const WeatherWidget: React.FC = () => {
         <div>
           <h3 className="text-xl font-bold text-gray-800 mb-1">Current Weather</h3>
           <p className="text-sm text-gray-600">
-            Today's conditions{settings.weather.locationLabel ? ` · ${settings.weather.locationLabel}` : ''}
+            {weather.fallbackLocation ? `Using fallback coordinates: ${weather.fallbackLocation}` :
+              settings.weather.locationLabel || 'Device location'}
           </p>
         </div>
         {getWeatherIcon(weather.condition)}
@@ -179,7 +174,7 @@ const WeatherWidget: React.FC = () => {
           <Droplets className="w-4 h-4 text-green-600" />
           <h4 className="font-semibold text-gray-800">Irrigation Advice</h4>
         </div>
-        <p className="text-sm text-gray-700">{getIrrigationAdvice()}</p>
+        <p className="text-sm text-gray-700">{getIrrigationAdvice(weather)}</p>
       </div>
 
       {/* 5-Day Forecast */}
@@ -192,7 +187,7 @@ const WeatherWidget: React.FC = () => {
                 {getWeatherIcon(day.condition)}
                 <div>
                   <p className="font-medium text-gray-800">
-                    {new Date(day.date).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })}
+                    {new Date(day.date).toLocaleDateString('en-US', { timeZone: 'UTC', weekday: 'short', month: 'short', day: 'numeric' })}
                   </p>
                   <p className="text-xs text-gray-600">{day.condition}</p>
                 </div>
@@ -209,7 +204,7 @@ const WeatherWidget: React.FC = () => {
       {/* Last Updated */}
       <div className="mt-6 text-center">
         <p className="text-xs text-gray-500">
-          Last updated: {getTimeAgo(lastUpdated)}
+          Weather loaded: {getTimeAgo(lastUpdated)}
         </p>
       </div>
     </div>

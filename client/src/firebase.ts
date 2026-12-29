@@ -1,7 +1,7 @@
 // src/firebase.ts
 import { initializeApp, getApps } from "firebase/app";
-import { getAuth, GoogleAuthProvider } from "firebase/auth";
-import { Firestore, getFirestore, initializeFirestore } from "firebase/firestore";
+import { connectAuthEmulator, getAuth, GoogleAuthProvider } from "firebase/auth";
+import { connectFirestoreEmulator, Firestore, getFirestore, initializeFirestore } from "firebase/firestore";
 
 const firebaseConfig = {
   apiKey: "AIzaSyAhoquiKJ6S2OTM3A5PaSeX0JOQsD1jJcE",
@@ -13,7 +13,12 @@ const firebaseConfig = {
   measurementId: "G-G26J2WK5FD"
 };
 
-const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApps()[0];
+const local = import.meta.env.VITE_USE_EMULATORS === "true";
+if (local && !["localhost", "127.0.0.1"].includes(location.hostname)) {
+  throw new Error("Firebase emulators require a local host");
+}
+const config = local ? { apiKey: "demo", projectId: "demo-agronex", authDomain: "localhost" } : firebaseConfig;
+const app = getApps().length === 0 ? initializeApp(config) : getApps()[0];
 
 export const auth = getAuth(app);
 
@@ -24,6 +29,11 @@ try {
   });
 } catch {
   db = getFirestore(app);
+}
+
+if (local) {
+  connectAuthEmulator(auth, "http://127.0.0.1:9099");
+  connectFirestoreEmulator(db, "127.0.0.1", 8080);
 }
 
 export { db };

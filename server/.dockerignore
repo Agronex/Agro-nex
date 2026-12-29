@@ -1,5 +1,12 @@
 node_modules
 .env
+.env.*
+*.pem
+*.key
+*.p12
+*service-account*.json
+serviceAccount*.json
+test/
 .DS_Store
 npm-debug.log
 ml/__pycache__

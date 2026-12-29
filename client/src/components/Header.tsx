@@ -17,7 +17,8 @@ const Header: React.FC<HeaderProps> = ({ alerts, onMenuToggle, isMenuOpen }) => 
   const profileRef = useRef<HTMLDivElement>(null);
 
   // Count truly unread (not in our local read set)
-  const unreadAlerts = alerts.filter((a) => !a.read && !readIds.has(a.id));
+  const alertKey = (alert: Alert) => `${alert.id}:${alert.timestamp}`;
+  const unreadAlerts = alerts.filter((a) => !a.read && !readIds.has(alertKey(a)));
 
   // Close dropdowns when clicking outside
   useEffect(() => {
@@ -50,7 +51,7 @@ const Header: React.FC<HeaderProps> = ({ alerts, onMenuToggle, isMenuOpen }) => 
   };
 
   const markAllRead = () => {
-    setReadIds(new Set(alerts.map((a) => a.id)));
+    setReadIds(new Set(alerts.map(alertKey)));
   };
 
   const getWeatherIcon = () => {
@@ -124,7 +125,7 @@ const Header: React.FC<HeaderProps> = ({ alerts, onMenuToggle, isMenuOpen }) => 
                     <div className="p-6 text-center text-gray-500 text-sm">No alerts</div>
                   ) : (
                     alerts.slice(0, 6).map((alert) => {
-                      const isUnread = !alert.read && !readIds.has(alert.id);
+                      const isUnread = !alert.read && !readIds.has(alertKey(alert));
                       return (
                         <div
                           key={alert.id}

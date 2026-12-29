@@ -1,7 +1,7 @@
 import React, { useState } from "react";
-import { signInWithEmailAndPassword, signInWithPopup } from "firebase/auth";
-import { auth, db, googleProvider } from "../firebase";
-import { doc, setDoc } from "firebase/firestore";
+import { signInWithEmailAndPassword } from "firebase/auth";
+import { auth } from "../firebase";
+import { signInWithGoogle } from "../services/googleSignIn";
 import Signup from "./Signup";
 import farmImg from "../images/farm2.jpg";
 import Button from "./Button";
@@ -39,10 +39,10 @@ const Login: React.FC = () => {
     setError("");
     setLoading(true);
     try {
-      await signInWithEmailAndPassword(auth, email, password);
+      await signInWithEmailAndPassword(auth, email.trim(), password);
       setSuccess("Successfully logged in!");
-    } catch (err: any) {
-      setError(err.message);
+    } catch {
+      setError("Could not sign in. Check your credentials and connection.");
       setLoading(false);
     }
   };
@@ -51,15 +51,10 @@ const Login: React.FC = () => {
     setError("");
     setGoogleLoading(true);
     try {
-      const result = await signInWithPopup(auth, googleProvider);
-      await setDoc(doc(db, "users", result.user.uid), {
-        username: result.user.displayName || "Farmer",
-        email: result.user.email || "",
-      }, { merge: true });
-      // AuthContext's onAuthStateChanged will handle the redirect
+      await signInWithGoogle();
     } catch (err: any) {
       if (err.code !== "auth/popup-closed-by-user") {
-        setError(err.message || "Google sign-in failed. Please try again.");
+        setError("Google sign-in failed. Please try again.");
       }
       setGoogleLoading(false);
     }

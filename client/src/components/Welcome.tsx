@@ -2,7 +2,7 @@
 import React, { useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import Login from "./Login"; // Your login component
-import farmHeroImg from "../images/farm-hero.jpg"; // Your hero image
+import farmHeroImg from "../images/farm-hero.webp";
 
 const Welcome: React.FC = () => {
   const [showLogin, setShowLogin] = useState(false);

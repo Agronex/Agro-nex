@@ -1,20 +1,16 @@
-import { fetchWithTimeout } from '../utils/fetchWithTimeout';
+import { getUserLocation } from '../utils/location';
+import type { WeatherData } from '../types';
 import { BACKEND_URL } from '../config/backend';
 
-const CACHE_KEY = 'agronex_weather_v2';
 const CACHE_TTL = 10 * 60 * 1000; // 10 minutes (matches server cache)
 const REQUEST_TIMEOUT = 25_000;
-const GEO_TIMEOUT_MS = 5_000;
-
-function isFallbackWeather(data: any): boolean {
-  return (
-    !!data &&
-    Array.isArray(data.forecast) &&
-    data.forecast.length === 0 &&
-    Number(data.temperature) === 0 &&
-    Number(data.humidity) === 0 &&
-    Number(data.windSpeed) === 0
-  );
+function validWeather(data: WeatherData): boolean {
+  return typeof data?.condition === 'string' &&
+    [data.temperature, data.humidity, data.rainfall, data.windSpeed].every(Number.isFinite) &&
+    data.humidity >= 0 && data.humidity <= 100 && data.rainfall >= 0 && data.windSpeed >= 0 &&
+    Array.isArray(data.forecast) && data.forecast.length >= 5 &&
+    data.forecast.every(day => typeof day?.date === 'string' && Number.isFinite(Date.parse(day.date)) && typeof day.condition === 'string' &&
+      [day.temperature?.max, day.temperature?.min, day.rainfall].every(Number.isFinite));
 }
 
 function mapWeatherCode(code: number) {
@@ -43,7 +39,7 @@ function normalizeWeather(openRaw: any) {
   const hourlyTimes = openRaw?.hourly?.time || [];
   const humidityData = openRaw?.hourly?.relative_humidity_2m || [];
   const currentHourIndex = hourlyTimes.findIndex((t: string) => t.startsWith(currentHourISO));
-  const currentHumidity = currentHourIndex >= 0 ? humidityData[currentHourIndex] : 0;
+  const currentHumidity = humidityData[currentHourIndex];
 
   const current = openRaw?.current_weather || {};
   const daily = openRaw?.daily || {};
@@ -51,18 +47,18 @@ function normalizeWeather(openRaw: any) {
   const forecast = (daily.time || []).map((date: string, i: number) => ({
     date,
     temperature: {
-      max: daily.temperature_2m_max?.[i] ?? 0,
-      min: daily.temperature_2m_min?.[i] ?? 0,
+      max: daily.temperature_2m_max?.[i],
+      min: daily.temperature_2m_min?.[i],
     },
     condition: mapWeatherCode(daily.weathercode?.[i]),
-    rainfall: daily.precipitation_sum?.[i] ?? 0,
+    rainfall: daily.precipitation_sum?.[i],
   }));
 
   return {
-    temperature: current.temperature ?? 0,
+    temperature: current.temperature,
     humidity: currentHumidity,
-    rainfall: daily.precipitation_sum?.[0] ?? 0,
-    windSpeed: current.windspeed ?? 0,
+    rainfall: daily.precipitation_sum?.[0],
+    windSpeed: current.windspeed,
     uvIndex: 0,
     condition: mapWeatherCode(current.weathercode),
     forecast,
@@ -94,94 +90,43 @@ async function fetchDirectWeather(lat: number, lon: number) {
   }
 }
 
-/**
- * Returns current weather data.
- * - Reads from localStorage cache first (survives page refresh).
- * - Uses backend first, then falls back to direct Open-Meteo only if backend returns fallback zeros.
- */
 export async function getWeatherData(
+  uid: string,
   fallbackLat = 10.9601,
   fallbackLon = 79.3845,
-): Promise<any> {
-  // Cache check
+): Promise<WeatherData> {
+  const coords = await getUserLocation().catch(() => null);
+  const lat = Number((coords?.lat ?? fallbackLat).toFixed(2));
+  const lon = Number((coords?.lon ?? fallbackLon).toFixed(2));
+  const fallbackLocation = coords ? undefined : `${lat}, ${lon}`;
+  const key = `agronex_weather_v3_${uid}`;
   try {
-    const raw = localStorage.getItem(CACHE_KEY);
+    const raw = sessionStorage.getItem(key);
     if (raw) {
-      const { data, timestamp } = JSON.parse(raw);
-      if (Date.now() - timestamp < CACHE_TTL && data && !isFallbackWeather(data)) return data;
+      const cached = JSON.parse(raw);
+      if (cached.lat === lat && cached.lon === lon && Date.now() - cached.timestamp < CACHE_TTL &&
+          validWeather(cached.data)) return { ...cached.data, fallbackLocation };
     }
-  } catch {
-    localStorage.removeItem(CACHE_KEY);
-  }
+  } catch { /* optional cache */ }
 
-  // Geolocation
-  let lat = fallbackLat;
-  let lon = fallbackLon;
-  if (navigator.geolocation) {
-    try {
-      const position = await new Promise<GeolocationPosition>((resolve, reject) =>
-        navigator.geolocation.getCurrentPosition(resolve, reject, {
-          timeout: GEO_TIMEOUT_MS,
-          maximumAge: 5 * 60_000,
-        }),
-      );
-      lat = position.coords.latitude;
-      lon = position.coords.longitude;
-    } catch {
-      // Use the configured/default farm coordinates when location access is unavailable.
-    }
-  }
-
-  // Primary backend fetch with one retry
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      const response = await fetchWithTimeout(
-        `${BACKEND_URL}/weather`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ lat, lon }),
-        },
-        REQUEST_TIMEOUT
-      );
-
-      if (response.ok) {
-        const data = await response.json();
-
-        // If backend returned a fallback shell, try direct Open-Meteo once.
-        const finalData = isFallbackWeather(data) ? await fetchDirectWeather(lat, lon) : data;
-
-        try {
-          localStorage.setItem(CACHE_KEY, JSON.stringify({ data: finalData, timestamp: Date.now() }));
-        } catch {
-          // ignore storage errors
-        }
-
-        return finalData;
-      }
-
-      // Non-ok response on first attempt — retry once
-      if (attempt === 0) {
-        await new Promise(r => setTimeout(r, 1000));
-        continue;
-      }
-    } catch {
-      if (attempt === 0) {
-        await new Promise(r => setTimeout(r, 1000));
-        continue;
-      }
-    }
-    break;
-  }
-
-  // Backend failed -> direct Open-Meteo fallback
-  const directData = await fetchDirectWeather(lat, lon);
-
+  let data: WeatherData;
   try {
-    localStorage.setItem(CACHE_KEY, JSON.stringify({ data: directData, timestamp: Date.now() }));
-  } catch {
-    // ignore storage errors
+    const response = await fetch(`${BACKEND_URL}/weather`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ lat, lon }),
+      signal: AbortSignal.timeout(35000),
+    });
+    if (!response.ok) throw new Error('Weather unavailable');
+    data = await response.json();
+    if (!validWeather(data)) throw new Error('Invalid forecast');
+  } catch (error) {
+    if (import.meta.env.VITE_USE_EMULATORS === "true") throw error;
+    data = await fetchDirectWeather(lat, lon);
+    if (!validWeather(data)) throw new Error('Incomplete forecast');
   }
-
-  return directData;
+  try {
+    sessionStorage.setItem(key, JSON.stringify({ lat, lon, data, timestamp: Date.now() }));
+  } catch { /* optional cache */ }
+  return { ...data, fallbackLocation };
 }

@@ -31,6 +31,7 @@ export default function Input({
       <div className="relative">
         <input
           id={id}
+          required={required}
           type={inputType}
           className={`w-full px-3 py-2 ${isPasswordInput ? 'pr-10' : ''} border rounded-lg focus:ring-2 focus:ring-green-500 focus:border-transparent outline-none ${
             error ? 'border-red-500' : 'border-gray-300'

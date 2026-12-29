@@ -1,11 +1,14 @@
-import { useState, useCallback, useEffect, useRef, Suspense, lazy } from "react";
+import { useState, useCallback, useEffect, Suspense, lazy } from "react";
+import { MessageSquare } from "lucide-react";
 import Header from "./components/Header";
 import Navigation from "./components/Navigation";
 import ErrorBoundary from "./components/ErrorBoundary";
 import LoadingSpinner from "./components/LoadingSpinner";
 import { useAuth } from "./contexts/AuthContext";
 import { useUserSettings } from "./contexts/UserSettingsContext";
-import Login from "./components/Login";
+import Welcome from "./components/Welcome";
+import { UserSettingsProvider } from "./contexts/UserSettingsProvider";
+import { isQuietHours } from "./services/userSettingsService";
 import { getAlerts } from "./services/alertService";
 import { Alert } from "./types";
 
@@ -28,25 +31,38 @@ const ViewLoader = () => (
   </div>
 );
 
+function AssistantLauncher() {
+  const [started, setStarted] = useState(false);
+  if (started) return <Suspense fallback={null}><AIAssistantPopup /></Suspense>;
+  return <button type="button" aria-label="Open chat" onClick={() => setStarted(true)}
+    className="fixed bottom-4 right-4 z-50 grid size-12 place-items-center rounded-full bg-green-800 text-white shadow-md hover:bg-green-900 focus-visible:ring-2 focus-visible:ring-green-600">
+    <MessageSquare className="size-5" aria-hidden="true" />
+  </button>;
+}
+
 function AppShell() {
   // ── All hooks are declared unconditionally ────────────────────────────────
   const { user } = useAuth();
-  const { settings } = useUserSettings();
-  const [activeView, setActiveView] = useState("dashboard");
+  const { settings, chatSession } = useUserSettings();
+  const [activeView, setActiveView] = useState<string>(settings.session.defaultView);
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [alerts, setAlerts] = useState<Alert[]>([]);
-  const hasAppliedDefaultView = useRef(false);
+  const { notifications } = settings;
 
   // Fetch alerts on mount, refresh every 5 minutes
   useEffect(() => {
-    if (!user) return;
+    if (!user || !notifications.enabled || (!notifications.weatherAlerts && !notifications.diseaseAlerts)) {
+      setAlerts([]);
+      return;
+    }
 
     let cancelled = false;
 
     const fetchAlerts = async () => {
       try {
-        const data = await getAlerts();
-        if (!cancelled) setAlerts(data);
+        const data = await getAlerts(user.uid);
+        if (!cancelled) setAlerts(data.filter(alert => alert.id === "unavailable" || alert.title === "Enable Location" ||
+          (alert.type === "disease" ? notifications.diseaseAlerts : notifications.weatherAlerts)));
       } catch {
         // alertService already returns a fallback — no action needed here
       }
@@ -58,14 +74,7 @@ function AppShell() {
       cancelled = true;
       clearInterval(interval);
     };
-  }, [user]);
-
-  useEffect(() => {
-    if (user && !hasAppliedDefaultView.current) {
-      setActiveView(settings.session.defaultView);
-      hasAppliedDefaultView.current = true;
-    }
-  }, [settings.session.defaultView, user]);
+  }, [user, notifications]);
 
   const handleMenuToggle = useCallback(() => setIsMenuOpen((p) => !p), []);
 
@@ -76,7 +85,7 @@ function AppShell() {
   }, []);
 
   // ── Render auth gate AFTER all hooks ────────────────────────────────────────
-  if (!user) return <Login />;
+  if (!user) return null;
 
   const renderView = () => {
     switch (activeView) {
@@ -103,7 +112,7 @@ function AppShell() {
       </a>
 
       <div className="min-h-screen bg-gray-50 flex flex-col">
-        <Header alerts={alerts} onMenuToggle={handleMenuToggle} isMenuOpen={isMenuOpen} />
+        <Header alerts={isQuietHours(settings) ? alerts.filter(a => a.severity === "critical") : alerts} onMenuToggle={handleMenuToggle} isMenuOpen={isMenuOpen} />
 
         <div className="flex flex-1 relative">
           <Navigation
@@ -134,9 +143,7 @@ function AppShell() {
 
         {/* Floating AI Assistant — lazy, only when not in community view */}
         {activeView !== "community" && (
-          <Suspense fallback={null}>
-            <AIAssistantPopup />
-          </Suspense>
+          <AssistantLauncher key={`${chatSession}:${settings.privacy.saveChatHistory}`} />
         )}
       </div>
     </>
@@ -144,9 +151,14 @@ function AppShell() {
 }
 
 export default function App() {
+  const { user, loading } = useAuth();
+  if (loading) return <ViewLoader />;
+  if (!user) return <Welcome />;
   return (
     <ErrorBoundary>
-      <AppShell />
+      <UserSettingsProvider key={user.uid} uid={user.uid}>
+        <AppShell />
+      </UserSettingsProvider>
     </ErrorBoundary>
   );
 }

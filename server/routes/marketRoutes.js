@@ -2,6 +2,7 @@ import express from "express";
 import fetchWithRetry from "../services/lib-fetch.js";
 import logger from "../services/lib-logger.js";
 import { getCached, setCached } from "../services/redis-store.js";
+import { shareRequest } from "../services/lib-cache.js";
 
 const router = express.Router();
 
@@ -19,7 +20,8 @@ const lastGood = new Map();
 
 function cleanFilter(value) {
   if (value == null) return "";
-  const text = String(value).trim();
+  if (typeof value !== "string") return null;
+  const text = value.trim();
   if (text.length > MAX_FILTER_LENGTH) return null;
   // Letters, digits, spaces and punctuation used in Indian state/commodity names.
   if (!/^[A-Za-z0-9 .&'()-]+$/.test(text)) return null;
@@ -41,7 +43,7 @@ function rememberLastGood(key, payload) {
   if (lastGood.size >= MAX_STALE_ENTRIES) {
     lastGood.delete(lastGood.keys().next().value);
   }
-  lastGood.set(key, payload);
+  lastGood.set(key, { payload, expires: Date.now() + CACHE_TTL_MS + 86400000 });
 }
 
 /**
@@ -80,54 +82,35 @@ router.get("/", async (req, res) => {
   }
 
   try {
-    const upstream = await fetchWithRetry(
-      buildUpstreamUrl(apiKey, { state, commodity, limit }),
-      { timeout: 8000, retries: 1 },
-    );
-
-    if (!upstream.ok) {
-      logger.warn("Market API upstream error", { status: upstream.status });
-      const stale = lastGood.get(cacheKey);
-      if (stale) {
-        res.set("Cache-Control", "public, max-age=60");
-        res.set("X-Data-Cache", "stale");
-        return res.json(stale);
+    const payload = await shareRequest(cacheKey, async () => {
+      const upstream = await fetchWithRetry(
+        buildUpstreamUrl(apiKey, { state, commodity, limit }),
+        { timeout: 8000, retries: 1 },
+      );
+      if (!upstream.ok) {
+        await upstream.body?.cancel();
+        throw Object.assign(new Error("Market API error"), { status: upstream.status });
       }
-      return res
-        .status(upstream.status === 429 ? 429 : 502)
-        .json({ error: "Market data is temporarily unavailable" });
-    }
-
-    const payload = await upstream.json().catch(() => null);
-    if (!payload || !Array.isArray(payload.records)) {
-      logger.warn("Market API returned an invalid payload");
-      const stale = lastGood.get(cacheKey);
-      if (stale) {
-        res.set("Cache-Control", "public, max-age=60");
-        res.set("X-Data-Cache", "stale");
-        return res.json(stale);
-      }
-      return res
-        .status(502)
-        .json({ error: "Market data response was invalid" });
-    }
-
-    await setCached(cacheKey, payload, CACHE_TTL_MS);
-    rememberLastGood(cacheKey, payload);
+      const data = await upstream.json();
+      if (!Array.isArray(data?.records)) throw new Error("Invalid market data");
+      await setCached(cacheKey, data, CACHE_TTL_MS);
+      rememberLastGood(cacheKey, data);
+      return data;
+    });
 
     res.set("Cache-Control", "public, max-age=300");
     res.set("X-Data-Cache", "miss");
     return res.json(payload);
   } catch (err) {
-    logger.warn("Market API request failed", { message: err.message });
+    logger.warn("Market API request failed", { status: err.status });
     const stale = lastGood.get(cacheKey);
-    if (stale) {
+    if (stale && stale.expires > Date.now()) {
       res.set("Cache-Control", "public, max-age=60");
       res.set("X-Data-Cache", "stale");
-      return res.json(stale);
+      return res.json(stale.payload);
     }
     return res
-      .status(502)
+      .status(err.status === 429 ? 429 : 502)
       .json({ error: "Market data is temporarily unavailable" });
   }
 });

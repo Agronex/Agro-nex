@@ -17,7 +17,7 @@ AgroNex is a smart farming web app for crop monitoring, weather insights, diseas
 - Crop disease detection with image upload
 - AI farming assistant with streaming replies
 - Multi-turn chat memory and named chat threads
-- Yield prediction
+- Illustrative yield estimates from a static crop table
 - Market price tracking
 - Community posts and farm logbook
 - Per-user settings, privacy controls, and export/delete tools
@@ -31,9 +31,12 @@ The Node/Express server handles the main application backend:
 - `GET /health` - server health check
 - `POST /chat` - AI assistant response
 - `POST /chat/stream` - streaming AI assistant response
-- `GET/POST /weather` - weather data pipeline
+- `POST /weather` - weather data pipeline
 - `GET /alerts` - farm alert generation
-- `POST /disease` - proxy to the ML backend if you want to route disease scans through Node
+- `GET /market-prices` - local market data proxy
+- `POST /disease` and `POST /disease/predict` - image proxy to the ML backend
+
+All four chat and disease routes require `Authorization: Bearer <Firebase ID token>`. The API checks Google's public signing keys and the Firebase project used by the web app. The browser sends this token to the configured application backend. Configure that URL as a trusted HTTPS origin in production.
 
 It also provides:
 
@@ -52,8 +55,8 @@ The chat service now uses GitHub Models through:
 
 Model flow:
 
-1. Try `openai/gpt-5`
-2. Fall back to `openai/gpt-4.1` if needed
+1. Try `openai/gpt-4o-mini`
+2. Fall back to `openai/gpt-4o` before any reply text is sent
 
 The assistant supports:
 
@@ -69,7 +72,7 @@ The crop disease model is deployed as a Hugging Face Docker Space and runs a Fla
 
 ### 1) Input and validation
 - Receives a leaf image through `multipart/form-data` (`image` field).
-- Validates the file with PIL, converts it to RGB, and rejects empty/corrupted uploads.
+- Validates JPEG/PNG files with Pillow before RGB conversion and limits decoded images to 16 million pixels.
 - Enforces a max image size with `MAX_IMG_MB`.
 
 ### 2) Preprocessing
@@ -118,7 +121,7 @@ The crop disease model is deployed as a Hugging Face Docker Space and runs a Fla
 
 **Request format**
 
-`multipart/form-data` with an `image` field.
+`multipart/form-data` with an `image` field. The updated Space expects `X-ML-Token` from the Node proxy. Keep this service credential off the frontend.
 
 The model returns:
 
@@ -157,12 +160,13 @@ The model returns:
 
 ## Environment variables
 
-### Root / frontend
+### Frontend (`client/`)
 
 | Variable | Purpose |
 | --- | --- |
 | `VITE_BACKEND_URL` | Node server base URL |
-| `VITE_DISEASE_API_URL` | ML backend base URL |
+| `VITE_DISEASE_API_URL` | Optional direct ML base URL. Leave unset for the authenticated Node proxy. |
+| `VITE_USE_EMULATORS` | Set to `true` only for local demo builds. Never deploy those bundles. |
 
 ### Node server
 
@@ -172,8 +176,13 @@ The model returns:
 | `GITHUB_MODELS_ENDPOINT` | GitHub Models endpoint (`https://models.github.ai/inference`) |
 | `ALLOWED_ORIGINS` | Comma-separated CORS origins |
 | `ML_SERVICE_URL` | ML backend URL for `/disease` proxying |
+| `ML_SERVICE_TOKEN` | Server-to-server secret shared with the Space, sent only to the trusted ML endpoint |
 | `DATA_GOV_API_KEY` | Server-side data.gov.in key for local market prices; set it separately on Vercel for production |
 | `NODE_ENV` | Production/runtime mode |
+| `HOST`, `PORT` | Bind address and port (defaults: `0.0.0.0`, `5000`) |
+| `TRUST_PROXY` | Set to `1` only behind one trusted proxy. Render enables this automatically. |
+| `TOMORROW_KEY` | Optional UV data |
+| `REDIS_URL` | Optional shared cache; use TLS in hosted environments |
 
 The browser always calls `/api/market-prices` on the frontend origin. In production,
 the Vercel Function runs in `bom1` (Mumbai) and requires `DATA_GOV_API_KEY` in the
@@ -190,34 +199,31 @@ Vite dev and preview proxy the same path to the local Node server on port 5000.
 | `TTA_STEPS` | Test-time augmentation count |
 | `MAX_IMG_MB` | Max upload size |
 | `ALLOWED_ORIGIN` | Allowed frontend origin |
+| `ML_SERVICE_TOKEN` | Same secret as the Node proxy. The service requires it by default. |
 
 ## Firebase security rules
 
-`firestore.rules` is intentionally kept out of this repository. Keep the rules file in your local checkout or a private rules repository, then deploy it with:
+`firestore.rules` is intentionally kept out of Git. The client requires matching private rules for batched replies (`lastReplyId`) and the `deleting` flag. Verify the exact file in the local emulators and coordinate its rollout with the client. See [the release checks and rollback procedure](AUDIT.md). For an approved release with the target project explicitly selected:
 
 ```bash
-firebase deploy --only firestore:rules
+firebase deploy --only firestore:rules --config firebase.local.json --project "${FIREBASE_PROJECT_ID:?Set the approved Firebase project ID}"
 ```
 
 Do not commit service-account JSON, `.env` files, or private security rules. The Firebase web config values (API key, project ID, etc.) are public identifiers by design; restrict the API key in Google Cloud Console (HTTP referrers and Firebase APIs) and rely on the deployed Firestore rules for access control.
 
 ## Local development
 
+The default web build connects to hosted Firebase. Use the [isolated emulator tests](AUDIT.md#local-verification) for disposable test accounts and writes. These run separately from the API tests because the API requires signed Firebase tokens. Use a clean checkout without hosted credentials for testing.
+
 ```bash
-# Install frontend deps
+# Use Node 24. Start the frontend and server in separate terminals.
 cd client
-npm install
-
-# Install Node server deps
-cd ../server
-npm install
-
-# Run frontend
-cd ../client
+npm ci
 npm run dev
 
-# Run Node server
-cd ../server
+# Second terminal, starting from repository root
+cd server
+npm ci
 npm start
 ```
 
@@ -228,7 +234,7 @@ The app supports both patterns:
 1. Frontend calls the Hugging Face Space directly using `VITE_DISEASE_API_URL`
 2. Node server proxies requests through `POST /disease` using `ML_SERVICE_URL`
 
-The current production-friendly path is direct frontend calls to the Space API.
+Use the Node proxy with the updated Space. Direct calls are for legacy providers with independent access controls; they bypass Node authentication and limits and cannot supply the new Space secret. Deploy the proxy-compatible client before requiring the token at the Space. See [the staging verification](AUDIT.md#local-staging-verification) for test results and rollout restrictions.
 
 ## AI chat flow
 

@@ -38,14 +38,14 @@ export default async function handler(req, res) {
   upstream.searchParams.set("limit", "50");
   upstream.searchParams.set("filters[state]", "Tamil Nadu");
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_MS);
-
   try {
-    const response = await fetch(upstream, { signal: controller.signal });
-    clearTimeout(timer);
+    const response = await fetch(upstream, {
+      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+      redirect: "error",
+    });
 
     if (!response.ok) {
+      await response.body?.cancel();
       console.warn(`[market-prices] upstream status ${response.status}`);
       noStore(res);
       return res
@@ -67,7 +67,6 @@ export default async function handler(req, res) {
     );
     return res.status(200).json(payload);
   } catch {
-    clearTimeout(timer);
     console.warn("[market-prices] upstream request failed");
     noStore(res);
     return res

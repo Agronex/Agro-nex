@@ -1,99 +1,33 @@
-import { Alert } from '../types';
+import type { Alert } from '../types';
 import { BACKEND_URL } from '../config/backend';
+import { getUserLocation } from '../utils/location';
 
-const CACHE_KEY   = 'agronex_alerts_v2';   // versioned to bust stale caches
-const CACHE_TTL   = 5 * 60 * 1000;         // 5 minutes
+let cache: { uid: string; query: string; data: Alert[]; expires: number } | undefined;
 
-/**
- * Fetches real-time weather-based farm alerts from the backend.
- * - Uses geolocation (with timeout) if available.
- * - Falls back gracefully on every possible failure.
- * - Caches in sessionStorage (per-tab, auto-cleared on close).
- */
-export async function getAlerts(): Promise<Alert[]> {
-  // ── Session cache hit ────────────────────────────────────────────────────
+export async function getAlerts(uid: string): Promise<Alert[]> {
+  const location = await getUserLocation().catch(() => null);
+  // Match the server's cache precision; avoid sending precise GPS in URLs.
+  const query = location ? `?lat=${location.lat.toFixed(2)}&lon=${location.lon.toFixed(2)}` : '';
+  if (cache?.uid === uid && cache.query === query && Date.now() < cache.expires) return cache.data;
   try {
-    const raw = sessionStorage.getItem(CACHE_KEY);
-    if (raw) {
-      const { data, timestamp } = JSON.parse(raw) as { data: Alert[]; timestamp: number };
-      if (Date.now() - timestamp < CACHE_TTL && Array.isArray(data)) {
-        return data;
-      }
+    const response = await fetch(`${BACKEND_URL}/alerts${query}`, { signal: AbortSignal.timeout(35000) });
+    if (!response.ok) throw new Error('Unavailable');
+    const data: Alert[] = await response.json();
+    if (!Array.isArray(data) || !data.every(a => typeof a?.title === 'string' && typeof a.message === 'string' &&
+        typeof a.id === 'string' && typeof a.timestamp === 'string' && typeof a.read === 'boolean' &&
+        ['info', 'warning', 'critical'].includes(a.severity) && ['weather', 'irrigation', 'pest', 'disease'].includes(a.type))) {
+      throw new Error('Invalid alerts');
     }
+    cache = { uid, query, data, expires: Date.now() + 300000 };
+    return data;
   } catch {
-    // Corrupt storage — ignore, fetch fresh
-    sessionStorage.removeItem(CACHE_KEY);
+    return [{
+      id: 'unavailable', type: 'weather', severity: 'info', title: 'Alert Service Unavailable',
+      message: 'Weather-based alerts could not be loaded.', timestamp: new Date().toISOString(), read: false,
+    }];
   }
-
-  // ── Fetch from backend (with one retry) ──────────────────────────────────
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      let url = `${BACKEND_URL}/alerts`;
-
-      // Try geolocation; on failure keep the base URL (backend returns static alerts)
-      try {
-        const position = await new Promise<GeolocationPosition>((resolve, reject) =>
-          navigator.geolocation.getCurrentPosition(resolve, reject, {
-            timeout: 5000,
-            maximumAge: 60_000,   // accept a 60-second-old cached position
-          })
-        );
-        url += `?lat=${position.coords.latitude}&lon=${position.coords.longitude}`;
-      } catch {
-        // Location denied or unavailable — continue without coordinates
-      }
-
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 6000);
-
-      let response: Response;
-      try {
-        response = await fetch(url, { signal: controller.signal });
-      } finally {
-        clearTimeout(timeout);
-      }
-
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-
-      const data: Alert[] = await response.json();
-      if (!Array.isArray(data)) throw new Error('Invalid alert response');
-
-      // ── Cache the result ─────────────────────────────────────────────────
-      try {
-        sessionStorage.setItem(CACHE_KEY, JSON.stringify({ data, timestamp: Date.now() }));
-      } catch {
-        // Storage full — not critical
-      }
-
-      return data;
-    } catch (err) {
-      if (attempt === 0) {
-        await new Promise(r => setTimeout(r, 1000));
-        continue;
-      }
-      console.warn('[AlertService] Falling back to static alerts:', err instanceof Error ? err.message : err);
-      return getFallbackAlerts();
-    }
-  }
-
-  return getFallbackAlerts();
 }
 
-/** Force the next call to getAlerts() to fetch fresh data. */
-export function invalidateAlertCache(): void {
-  sessionStorage.removeItem(CACHE_KEY);
-}
-
-function getFallbackAlerts(): Alert[] {
-  return [
-    {
-      id: 'fallback-1',
-      type: 'weather',
-      severity: 'info',
-      title: 'Alert Service Unavailable',
-      message: 'Weather-based alerts could not be loaded. Check your internet connection.',
-      timestamp: new Date().toISOString(),
-      read: false,
-    },
-  ];
+export function invalidateAlertCache(uid: string) {
+  if (cache?.uid === uid) cache = undefined;
 }

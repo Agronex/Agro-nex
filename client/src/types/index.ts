@@ -1,4 +1,5 @@
 export interface WeatherData {
+  fallbackLocation?: string;
   temperature: number;
   humidity: number;
   rainfall: number;
@@ -22,12 +23,10 @@ export interface CropPrice {
   id: string;
   name: string;
   currentPrice: number;
-  previousPrice: number;
+  arrivalDate?: string;
   minPrice: number;
   modalPrice: number;
   maxPrice: number;
-  change: number;
-  changePercent: number;
   unit: string;
   market: string;
 }
