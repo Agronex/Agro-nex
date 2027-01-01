@@ -104,7 +104,7 @@ const ProfileMenu: React.FC<ProfileMenuProps> = ({ onClose }) => {
       animate={{ opacity: 1, y: 0 }}
       exit={{ opacity: 0, y: -10 }}
       transition={{ duration: 0.2 }}
-      className="absolute right-0 mt-2 w-64 bg-white rounded-lg shadow-lg border border-gray-200 z-50 p-4"
+      className="profile-panel absolute right-0 mt-2 w-64 bg-white rounded-lg shadow-lg border border-gray-200 z-50 p-4"
     >
       <div className="flex flex-col space-y-3">
         {error && <p role="alert" className="text-red-700">{error}</p>}
@@ -141,7 +141,8 @@ const ProfileMenu: React.FC<ProfileMenuProps> = ({ onClose }) => {
               placeholder="Username"
             />
             <input
-              type="email"
+                type="email"
+                aria-label="Account email"
               value={email}
               disabled
               className="w-full p-2 border rounded bg-gray-100 cursor-not-allowed"

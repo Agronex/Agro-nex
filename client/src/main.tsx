@@ -2,6 +2,9 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { AuthProvider } from "./contexts/AuthProvider";
 import App from "./App";
+import "@fontsource-variable/manrope";
+import "@fontsource-variable/inter";
+import "@fontsource/ibm-plex-mono/latin-500.css";
 import "./index.css";
 import { BACKEND_URL } from "./config/backend";
 

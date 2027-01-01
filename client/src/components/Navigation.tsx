@@ -1,4 +1,5 @@
 import React from 'react';
+import Brand from './Brand';
 import {
   Home,
   CloudRain,
@@ -34,6 +35,8 @@ const Navigation: React.FC<NavigationProps> = ({ activeView, onViewChange, isOpe
     <>
       {/* Navigation Sidebar */}
       <nav
+        id="work-nav"
+        data-open={isOpen}
         role="navigation"
         aria-label="Main navigation"
         className={`
@@ -47,8 +50,7 @@ const Navigation: React.FC<NavigationProps> = ({ activeView, onViewChange, isOpe
         {/* Mobile header with close button */}
         <div className="flex items-center justify-between p-4 border-b border-gray-200 md:hidden">
           <div className="flex items-center gap-2">
-            <span className="text-xl">🌿</span>
-            <h2 className="text-lg font-bold text-gray-800">AgroNex</h2>
+            <Brand />
           </div>
           <button
             onClick={onClose}
@@ -60,7 +62,8 @@ const Navigation: React.FC<NavigationProps> = ({ activeView, onViewChange, isOpe
         </div>
 
         {/* Nav items */}
-        <div className="flex-1 p-3 space-y-1 overflow-y-auto">
+        <div className="nav-items flex-1 p-3 space-y-1 overflow-y-auto">
+          <p className="eyeline">Farm workspace</p>
           {navItems.map((item) => {
             const Icon = item.icon;
             const isActive = activeView === item.id;
@@ -75,7 +78,7 @@ const Navigation: React.FC<NavigationProps> = ({ activeView, onViewChange, isOpe
                   w-full flex items-center space-x-3 px-3 py-3 rounded-lg text-left 
                   transition-colors min-h-[48px]
                   ${isActive
-                    ? 'bg-green-50 text-green-700 border-l-4 border-green-500'
+                    ? 'nav-active'
                     : 'text-gray-700 hover:bg-gray-50 hover:text-gray-900 active:bg-gray-100'
                   }
                 `}
@@ -91,7 +94,6 @@ const Navigation: React.FC<NavigationProps> = ({ activeView, onViewChange, isOpe
         <div className="p-4 border-t border-gray-100">
           <div className="text-xs text-gray-400 text-center">
             <p className="font-medium">AgroNex v3.2</p>
-            <p className="hidden md:block mt-0.5">Smart farming companion</p>
           </div>
         </div>
       </nav>

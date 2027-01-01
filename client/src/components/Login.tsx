@@ -2,8 +2,6 @@ import React, { useState } from "react";
 import { signInWithEmailAndPassword } from "firebase/auth";
 import { auth } from "../firebase";
 import { signInWithGoogle } from "../services/googleSignIn";
-import Signup from "./Signup";
-import farmImg from "../images/farm2.jpg";
 import Button from "./Button";
 import Input from "./Input";
 
@@ -16,7 +14,7 @@ const GoogleIcon = () => (
   </svg>
 );
 
-const Login: React.FC = () => {
+const Login: React.FC<{ onSwitch: () => void }> = ({ onSwitch }) => {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
@@ -25,7 +23,6 @@ const Login: React.FC = () => {
   const [passwordError, setPasswordError] = useState("");
   const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
-  const [showSignup, setShowSignup] = useState(false);
 
   React.useEffect(() => {
     if (success) {
@@ -86,38 +83,13 @@ const Login: React.FC = () => {
     return isValid;
   };
 
-  if (showSignup) return <Signup />;
-
   return (
-    <div className="flex min-h-screen bg-gray-50">
-      {/* Left Illustration — hidden on mobile */}
-      <div
-        className="hidden md:flex w-1/2 bg-cover bg-center relative text-white items-center justify-center"
-        style={{ backgroundImage: `url(${farmImg})` }}
-      >
-        <div className="absolute inset-0 bg-black bg-opacity-50" />
-        <div className="relative text-center px-8">
-          <h1 className="text-4xl font-extrabold mb-4 drop-shadow-lg">Welcome to AgroNex</h1>
-          <p className="text-lg font-semibold drop-shadow-md">
-            Empowering farmers with smart technology.
-          </p>
-        </div>
-      </div>
+        <section className="auth-card">
+          <span className="eyeline">Welcome back</span>
+          <h1>Sign In</h1>
 
-      {/* Right Login Form */}
-      <div className="flex w-full md:w-1/2 items-center justify-center p-4 sm:p-8">
-        <div className="bg-white p-6 sm:p-8 rounded-xl shadow-lg w-full max-w-md">
-          {/* Mobile logo */}
-          <div className="md:hidden text-center mb-6">
-            <span className="text-3xl">🌿</span>
-            <h1 className="text-2xl font-extrabold text-green-700 mt-1">AgroNex</h1>
-            <p className="text-sm text-gray-500">Smart farming companion</p>
-          </div>
-
-          <h2 className="text-2xl font-bold mb-6 text-gray-800">Sign In</h2>
-
-          {error && <p className="text-red-600 mb-4 p-3 bg-red-50 border border-red-200 rounded-lg text-sm">{error}</p>}
-          {success && <p className="text-green-600 mb-4 p-3 bg-green-50 border border-green-200 rounded-lg text-sm">✓ {success}</p>}
+          {error && <p role="alert" className="text-red-600 mb-4 p-3 bg-red-50 border border-red-200 rounded-lg text-sm">{error}</p>}
+          {success && <p role="status" className="text-green-600 mb-4 p-3 bg-green-50 border border-green-200 rounded-lg text-sm">{success}</p>}
 
           {/* Google Sign-In */}
           <button
@@ -143,6 +115,7 @@ const Login: React.FC = () => {
           <form onSubmit={(e) => { e.preventDefault(); handleLogin(); }} className="space-y-4">
             <Input
               id="email"
+              autoComplete="email"
               type="email"
               placeholder="Enter your email"
               label="Email"
@@ -155,6 +128,7 @@ const Login: React.FC = () => {
 
             <Input
               id="password"
+              autoComplete="current-password"
               type="password"
               placeholder="Enter your password"
               label="Password"
@@ -180,16 +154,14 @@ const Login: React.FC = () => {
           <p className="text-center text-gray-700 mt-4 text-sm">
             Don't have an account?{" "}
             <button
-              onClick={() => setShowSignup(true)}
+              onClick={onSwitch}
               className="text-green-600 hover:underline font-medium px-2 py-2 min-h-[44px]"
               disabled={loading || googleLoading}
             >
               Sign Up
             </button>
           </p>
-        </div>
-      </div>
-    </div>
+        </section>
   );
 };
 

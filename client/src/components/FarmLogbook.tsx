@@ -157,23 +157,24 @@ const FarmLogbook: React.FC = () => {
   };
 
   return (
-    <Card>
+    <Card className="logbook">
       {syncError && <p role="alert" className="text-red-700">{syncError}</p>}
       {successMessage && (
         <div className="mb-4 p-4 bg-green-50 border border-green-200 rounded-lg flex items-center justify-between">
-          <p className="text-green-800 font-medium">{successMessage}</p>
+          <p role="status" className="text-green-800 font-medium">{successMessage}</p>
           <button
             onClick={() => setSuccessMessage(null)}
+            aria-label="Dismiss message"
             className="text-green-600 hover:text-green-700"
           >
             ✕
           </button>
         </div>
       )}
-      <div className="flex items-center justify-between mb-6">
+      <div className="flex flex-wrap gap-3 items-center justify-between mb-6">
         <div className="flex items-center space-x-3">
           <BookOpen className="w-6 h-6 text-green-600" />
-          <h3 className="text-xl font-bold text-gray-800">Farm Logbook</h3>
+          <h1 className="view-title">Farm Logbook</h1>
         </div>
         <Button
           onClick={() => setShowForm(true)}
@@ -188,7 +189,7 @@ const FarmLogbook: React.FC = () => {
 
       {/* Add/Edit Form */}
       {showForm && (
-        <div className="mb-6 bg-gray-50 rounded-lg p-6 border border-gray-200">
+        <div className="mb-6 bg-gray-50 rounded-xl p-3 sm:p-6 border border-gray-200">
           <h4 className="font-semibold text-gray-800 mb-4">
             {editingRecord ? 'Edit Record' : 'Add New Record'}
           </h4>
@@ -204,6 +205,7 @@ const FarmLogbook: React.FC = () => {
                   required
                   maxLength={100}
                   value={formData.cropName}
+                  aria-label="Crop Name"
                   onChange={(e) => setFormData({...formData, cropName: e.target.value})}
                   className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500 focus:border-green-500"
                 />
@@ -215,6 +217,7 @@ const FarmLogbook: React.FC = () => {
                 <input
                   type="text"
                   value={formData.variety}
+                  aria-label="Variety"
                   onChange={(e) => setFormData({...formData, variety: e.target.value})}
                   className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500 focus:border-green-500"
                 />
@@ -227,6 +230,7 @@ const FarmLogbook: React.FC = () => {
                   type="date"
                   required
                   value={formData.plantingDate}
+                  aria-label="Planting Date"
                   onChange={(e) => setFormData({...formData, plantingDate: e.target.value})}
                   className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500 focus:border-green-500"
                 />
@@ -239,6 +243,7 @@ const FarmLogbook: React.FC = () => {
                   type="date"
                   required
                   value={formData.expectedHarvest}
+                  aria-label="Expected Harvest"
                   min={formData.plantingDate}
                   onChange={(e) => setFormData({...formData, expectedHarvest: e.target.value})}
                   className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500 focus:border-green-500"
@@ -254,6 +259,7 @@ const FarmLogbook: React.FC = () => {
                   min="0.01"
                   required
                   value={formData.area}
+                  aria-label="Area (hectares)"
                   onChange={(e) => setFormData({...formData, area: e.target.value})}
                   className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500 focus:border-green-500"
                 />
@@ -265,6 +271,7 @@ const FarmLogbook: React.FC = () => {
                 <input
                   type="text"
                   value={formData.location}
+                  aria-label="Location"
                   onChange={(e) => setFormData({...formData, location: e.target.value})}
                   className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500 focus:border-green-500"
                 />
@@ -277,6 +284,7 @@ const FarmLogbook: React.FC = () => {
               <textarea
                 rows={3}
                 value={formData.notes}
+                aria-label="Notes"
                 onChange={(e) => setFormData({...formData, notes: e.target.value})}
                 className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500 focus:border-green-500"
                 placeholder="Add any additional notes..."
@@ -320,7 +328,7 @@ const FarmLogbook: React.FC = () => {
                       {record.status}
                     </span>
                   </div>
-                  <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm text-gray-600">
+                  <div className="log-meta grid grid-cols-2 xl:grid-cols-4 gap-4 text-sm text-gray-600">
                     <div>
                       <span className="font-medium">Area:</span> {record.area} hectares
                     </div>
@@ -367,9 +375,14 @@ const FarmLogbook: React.FC = () => {
                   </button>
                 </div>
                 {deleteConfirm === record.id && (
-                  <div className="absolute top-0 right-0 bg-white border border-red-200 rounded-lg shadow-lg p-3 z-10 mt-8">
-                    <p className="text-sm text-gray-800 mb-2 font-medium">Delete this record?</p>
-                    <div className="flex gap-2">
+                  <dialog ref={node => { if (node && !node.open) node.showModal() }}
+                    onCancel={() => setDeleteConfirm(null)} aria-labelledby="record-title" className="confirm-dialog p-6">
+                    <h3 id="record-title" className="text-lg mb-4">Delete this record?</h3>
+                    <p className="text-gray-600 mb-6">{record.cropName} · {record.area} hectares</p>
+                    <div className="flex justify-end gap-2">
+                      <Button onClick={() => setDeleteConfirm(null)} variant="ghost" size="sm">
+                        Cancel
+                      </Button>
                       <Button
                         onClick={() => confirmDelete(record.id)}
                         disabled={saving}
@@ -378,15 +391,8 @@ const FarmLogbook: React.FC = () => {
                       >
                         Delete
                       </Button>
-                      <Button
-                        onClick={() => setDeleteConfirm(null)}
-                        variant="ghost"
-                        size="sm"
-                      >
-                        Cancel
-                      </Button>
                     </div>
-                  </div>
+                  </dialog>
                 )}
               </div>
             </div>

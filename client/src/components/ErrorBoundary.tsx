@@ -31,10 +31,10 @@ export default class ErrorBoundary extends React.Component<Props, State> {
   render() {
     if (this.state.hasError) {
       return (
-        <div className="min-h-screen flex items-center justify-center bg-gray-50 p-4">
-          <div className="bg-white rounded-lg shadow-lg p-8 max-w-md text-center">
+        <div className="workspace min-h-screen flex items-center justify-center p-4">
+          <div role="alert" className="surface p-8 max-w-md text-center">
             <AlertTriangle className="w-16 h-16 text-red-500 mx-auto mb-4" />
-            <h1 className="text-2xl font-bold text-gray-800 mb-2">Oops! Something went wrong</h1>
+            <h1 className="text-2xl font-bold text-gray-800 mb-2">AgroNex couldn’t load this view</h1>
             <p className="text-gray-600 mb-6">We encountered an unexpected error. Please try again.</p>
             <button
               onClick={this.resetError}

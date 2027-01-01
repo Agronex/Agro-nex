@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Bell, User, Menu, X, Sun, Cloud, CheckCheck } from 'lucide-react';
+import { Bell, User, Menu, X, CheckCheck } from 'lucide-react';
+import Brand from './Brand';
 import { Alert } from '../types';
 import ProfileMenu from '../components/ProfileMenu';
 
@@ -31,7 +32,17 @@ const Header: React.FC<HeaderProps> = ({ alerts, onMenuToggle, isMenuOpen }) => 
       }
     };
     document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
+    const dismiss = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShowAlerts(false);
+        setShowProfile(false);
+      }
+    };
+    document.addEventListener('keydown', dismiss);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', dismiss);
+    };
   }, []);
 
   const getSeverityDot = (severity: string) => {
@@ -54,32 +65,21 @@ const Header: React.FC<HeaderProps> = ({ alerts, onMenuToggle, isMenuOpen }) => 
     setReadIds(new Set(alerts.map(alertKey)));
   };
 
-  const getWeatherIcon = () => {
-    const h = new Date().getHours();
-    if (h >= 6 && h < 18) return <Sun className="w-5 h-5 text-yellow-500" />;
-    return <Cloud className="w-5 h-5 text-gray-400" />;
-  };
-
   return (
-    <header className="bg-white shadow-sm border-b border-gray-200 relative z-40">
-      <div className="flex items-center justify-between px-3 sm:px-4 py-2 sm:py-3">
+    <header className="work-header">
+      <div className="work-bar">
         {/* Left Section */}
         <div className="flex items-center space-x-2 sm:space-x-3">
           <button
             onClick={onMenuToggle}
             aria-label={isMenuOpen ? 'Close menu' : 'Open menu'}
             aria-expanded={isMenuOpen}
-            className="p-2 rounded-lg hover:bg-gray-100 active:bg-gray-200 transition-colors min-h-[44px] min-w-[44px] flex items-center justify-center"
+            aria-controls="work-nav"
+            className="md:hidden p-2 rounded-lg hover:bg-gray-100 active:bg-gray-200 min-h-[44px] min-w-[44px] flex items-center justify-center"
           >
             {isMenuOpen ? <X className="w-6 h-6" /> : <Menu className="w-6 h-6" />}
           </button>
-          <div className="flex items-center space-x-2">
-            <span className="text-xl sm:text-2xl">🌿</span>
-            <h1 className="text-lg sm:text-xl font-bold text-gray-800">AgroNex</h1>
-            <div className="hidden sm:flex items-center ml-1">
-              {getWeatherIcon()}
-            </div>
-          </div>
+          <Brand />
         </div>
 
         {/* Right Section */}
@@ -89,6 +89,7 @@ const Header: React.FC<HeaderProps> = ({ alerts, onMenuToggle, isMenuOpen }) => 
             <button
               onClick={() => { setShowAlerts(!showAlerts); setShowProfile(false); }}
               aria-label={`View alerts${unreadAlerts.length > 0 ? ` — ${unreadAlerts.length} unread` : ''}`}
+              aria-expanded={showAlerts}
               className="relative p-2 rounded-lg hover:bg-gray-100 active:bg-gray-200 transition-colors min-h-[44px] min-w-[44px] flex items-center justify-center"
             >
               <Bell className="w-5 h-5 sm:w-6 sm:h-6" />
@@ -101,7 +102,7 @@ const Header: React.FC<HeaderProps> = ({ alerts, onMenuToggle, isMenuOpen }) => 
 
             {showAlerts && (
               <div
-                className="absolute right-0 top-full mt-2 bg-white rounded-xl shadow-xl border border-gray-200 z-50"
+                className="alert-panel absolute right-0 top-full mt-2 bg-white rounded-xl shadow-xl border border-gray-200 z-50"
                 style={{ width: 'min(340px, calc(100vw - 16px))' }}
                 role="dialog"
                 aria-label="Alerts panel"
@@ -169,6 +170,7 @@ const Header: React.FC<HeaderProps> = ({ alerts, onMenuToggle, isMenuOpen }) => 
             <button
               onClick={() => { setShowProfile(!showProfile); setShowAlerts(false); }}
               aria-label="Open profile menu"
+              aria-expanded={showProfile}
               className="p-2 rounded-lg bg-green-100 hover:bg-green-200 active:bg-green-300 transition-colors min-h-[44px] min-w-[44px] flex items-center justify-center"
             >
               <User className="w-5 h-5 sm:w-6 sm:h-6 text-green-600" />

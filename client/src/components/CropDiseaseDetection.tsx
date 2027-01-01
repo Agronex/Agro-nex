@@ -21,12 +21,6 @@ interface MLPrediction {
   device: string;
 }
 
-const CROP_EMOJI: Record<string, string> = {
-  rice: "🌾",
-  cotton: "🌿",
-  sugarcane: "🎋",
-  unknown: "🌱",
-};
 
 const CROP_COLOR: Record<string, string> = {
   rice: "#4CAF50",
@@ -184,15 +178,15 @@ const CropDiseaseDetection: React.FC = () => {
   };
 
   return (
-    <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-4 sm:p-6 w-full min-h-screen flex flex-col items-center">
+    <div className="surface scan-report p-4 sm:p-6 w-full flex flex-col items-center">
       <div className="flex items-center space-x-3 mb-5 self-start">
         <Microscope className="w-6 h-6 text-green-600" />
-        <h3 className="text-lg sm:text-xl font-bold text-gray-800">Crop Disease Detection</h3>
+        <h1 className="view-title">Crop Disease Detection</h1>
       </div>
 
       {/* Supported crops badge */}
       <div className="w-full max-w-3xl mb-4 flex flex-wrap gap-2">
-        {["🌾 Rice", "🌿 Cotton", "🎋 Sugarcane"].map((c) => (
+        {["Rice", "Cotton", "Sugarcane"].map((c) => (
           <span key={c} className="px-3 py-1 bg-green-50 border border-green-200 text-green-700 text-xs font-medium rounded-full">
             {c}
           </span>
@@ -254,7 +248,7 @@ const CropDiseaseDetection: React.FC = () => {
             </div>
 
             {uploadError && (
-              <p className="text-red-500 p-3 bg-red-50 rounded-lg text-sm border border-red-200">{uploadError}</p>
+              <p role="alert" className="text-red-700 p-3 bg-red-50 rounded-lg text-sm border border-red-200">{uploadError}</p>
             )}
 
             <div className="text-center">
@@ -302,8 +296,7 @@ const CropDiseaseDetection: React.FC = () => {
                     {getSeverityIcon(result.severity)}
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-2 flex-wrap mb-1">
-                        <span className="text-xl">{CROP_EMOJI[result.crop] || "🌱"}</span>
-                        <h4 className="text-lg sm:text-xl font-bold truncate">{result.disease}</h4>
+                        <h4 className="text-lg sm:text-xl font-bold">{result.disease}</h4>
                       </div>
                       <p className="text-sm font-medium opacity-80 capitalize">
                         Crop: <strong>{result.crop}</strong>
@@ -332,7 +325,7 @@ const CropDiseaseDetection: React.FC = () => {
                 {/* Disease details */}
                 {result.severity !== "healthy" && (
                   <div className="bg-white border border-gray-200 rounded-xl p-4 shadow-sm">
-                    <h5 className="font-semibold text-gray-800 mb-2 text-sm sm:text-base">🧪 Disease Details</h5>
+                    <h5 className="font-semibold text-gray-800 mb-2 text-sm sm:text-base">Disease Details</h5>
                     <p className="text-sm text-gray-700 leading-relaxed">{result.details}</p>
                   </div>
                 )}
@@ -340,7 +333,7 @@ const CropDiseaseDetection: React.FC = () => {
                 {/* Preventive measures */}
                 <div className="bg-green-50 border border-green-200 rounded-xl p-4 shadow-sm">
                   <h5 className="font-semibold text-green-800 mb-2 text-sm sm:text-base">
-                    {result.severity === "healthy" ? "✅ Keep It Up" : "🛡️ Preventive Measures"}
+                    {result.severity === "healthy" ? "Keep It Up" : "Preventive Measures"}
                   </h5>
                   <p className="text-sm text-green-700 leading-relaxed">{result.preventive}</p>
                 </div>
@@ -350,7 +343,7 @@ const CropDiseaseDetection: React.FC = () => {
             {/* Top-5 predictions */}
             {result.top5 && result.top5.length > 1 && (
               <div className="bg-gray-50 border border-gray-200 rounded-xl p-4">
-                <h5 className="font-semibold text-gray-700 mb-3 text-sm">📊 Top-5 Predictions</h5>
+                <h5 className="font-semibold text-gray-700 mb-3 text-sm">Top-5 Predictions</h5>
                 <div className="space-y-2">
                   {result.top5.map((p, i) => (
                     <div key={i} className="flex items-center gap-2">
@@ -382,9 +375,10 @@ const CropDiseaseDetection: React.FC = () => {
               <div className="bg-gray-50 border border-gray-200 rounded-xl overflow-hidden">
                 <button
                   onClick={() => setShowGradCAM((prev) => !prev)}
+                  aria-expanded={showGradCAM}
                   className="w-full flex items-center justify-between p-3 sm:p-4 text-sm font-medium text-gray-700 hover:bg-gray-100 transition-colors min-h-[48px]"
                 >
-                  <span>🔬 GradCAM Attention Heatmap</span>
+                  <span>GradCAM Attention Heatmap</span>
                   <span className="text-gray-400 text-xs">{showGradCAM ? "Hide" : "Show"}</span>
                 </button>
                 {showGradCAM && (

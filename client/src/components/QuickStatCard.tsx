@@ -19,20 +19,20 @@ const QuickStatCard: React.FC<QuickStatCardProps> = ({
   const changeColor = changeType === 'increase' ? 'text-green-600' : 'text-red-600';
 
   return (
-    <Card>
+    <Card className="stat">
       <div className="flex items-center justify-between">
         <div>
           <p className="text-sm text-gray-600">{label}</p>
           <p className="text-2xl font-bold text-gray-800">{value}</p>
         </div>
-        <div className="p-3 bg-gray-100 rounded-lg">
+        <div className="stat-icon">
           {icon}
         </div>
       </div>
       {change && (
         <div className="mt-4 text-sm text-gray-600">
           <span className={changeColor}>
-            {changeType === 'increase' ? '↑' : '↓'} {change}
+            {change}
           </span>
         </div>
       )}

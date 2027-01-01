@@ -45,10 +45,10 @@ const YieldPrediction: React.FC = () => {
   ];
 
   return (
-    <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-6">
+    <div className="surface yield-report p-4 lg:p-6">
       <div className="flex items-center space-x-3 mb-6">
         <BarChart3 className="w-6 h-6 text-green-600" />
-        <h3 className="text-xl font-bold text-gray-800">Yield Prediction</h3>
+        <h1 className="view-title">Yield Prediction</h1>
       </div>
 
       {/* Crop Selection */}
@@ -56,7 +56,7 @@ const YieldPrediction: React.FC = () => {
         <label htmlFor="crop-select" className="block text-sm font-medium text-gray-700 mb-2">
           Select Crop
         </label>
-        <div className="flex space-x-2">
+        <div className="flex flex-wrap gap-3">
           <select
             id="crop-select"
             value={cropName}
@@ -86,7 +86,7 @@ const YieldPrediction: React.FC = () => {
       {prediction && (
         <div className="space-y-6">
           {/* Main Prediction */}
-          <div className="bg-gradient-to-r from-green-50 to-blue-50 rounded-lg p-6 border border-green-200">
+          <div className="bg-green-50 rounded-xl p-6 border border-green-200" aria-live="polite">
             <div className="text-center">
               <Target className="w-12 h-12 text-green-600 mx-auto mb-3" />
               <h4 className="text-2xl font-bold text-gray-800 mb-2">

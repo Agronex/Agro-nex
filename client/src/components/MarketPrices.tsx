@@ -83,10 +83,11 @@ const MarketPrices: React.FC = () => {
   }
 
   return (
-    <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-4 md:p-6">
+    <div className="surface market-report p-4 md:p-6">
       <div className="flex flex-col md:flex-row md:items-center md:justify-between mb-6 gap-4">
          <div>
-           <h3 className="text-lg md:text-xl font-bold text-gray-800">Market Prices</h3>
+           <span className="eyeline">Tamil Nadu / Commodities</span>
+           <h1 className="view-title">Market Prices</h1>
            <p className="text-xs md:text-sm text-gray-600">Tamil Nadu market reports from data.gov.in. Prices may be delayed.</p>
          </div>
          <button
@@ -99,7 +100,7 @@ const MarketPrices: React.FC = () => {
          </button>
        </div>
 
-       <div className="space-y-3">
+       <div className="market-list">
          {prices.map((crop) => (
            <div key={crop.id} className="border border-gray-200 rounded-lg p-3 md:p-4 hover:shadow-sm transition-shadow">
              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 md:gap-0">

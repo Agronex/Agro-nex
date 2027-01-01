@@ -11,12 +11,13 @@ import {
 } from "firebase/firestore";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
-const assets = `${root}/dist/assets`;
+const outDir = process.env.TEST_DIST || `${root}/dist`;
+const assets = `${outDir}/assets`;
 const bundle = readdirSync(assets).filter(f => f.endsWith(".js")).map(f => readFileSync(`${assets}/${f}`, "utf8")).join("");
 assert.ok(bundle.includes("demo-agronex") && bundle.includes("http://127.0.0.1:5077"), "Use the local emulator build");
 const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
-const server = await preview({ root, preview: { host: "127.0.0.1", port: 4173, strictPort: true } });
-const page = await browser.newPage({ permissions: [], viewport: { width: 1300, height: 900 } });
+const server = await preview({ root, build: { outDir }, preview: { host: "127.0.0.1", port: 4173, strictPort: true } });
+const page = await browser.newPage({ permissions: [], viewport: { width: 1440, height: 900 } });
 page.setDefaultTimeout(15000);
 const errors = [];
 const requests = [];
@@ -98,9 +99,43 @@ async function seedLargeHistory() {
   return messages;
 }
 const submit = () => page.locator("form button[type=submit]").click();
+const reviewDir = process.env.REVIEW_DIR;
+const viewports = [[1440, 900], [768, 1024], [390, 844], [360, 800]];
+async function review(name, sizes = viewports) {
+  if (!reviewDir) return;
+  const original = page.viewportSize();
+  for (const [width, height] of sizes) {
+    await page.setViewportSize({ width, height });
+    await page.evaluate(() => document.fonts.ready);
+    if (name === "home") {
+      await page.waitForFunction(() => {
+        const slot = document.querySelector("#hero-view").getBoundingClientRect();
+        const canvas = document.querySelector(".farm-layer canvas");
+        if (!canvas) return !!document.querySelector(".farm-layer.fallback");
+        const rect = canvas.getBoundingClientRect();
+        return Math.abs(rect.width - slot.width) < 1 && Math.abs(rect.height - slot.height) < 1;
+      });
+    }
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    if (name === "home" && await page.locator(".farm-layer canvas").count()) {
+      const clipped = await page.locator(".instruments .label:visible").evaluateAll(labels =>
+        labels.some(label => {
+          const box = label.getBoundingClientRect();
+          const farm = label.closest(".farm-layer").getBoundingClientRect();
+          return box.left < farm.left || box.top < farm.top || box.right > farm.right || box.bottom > farm.bottom;
+        }));
+      if (clipped) errors.push(`Farm labels clipped at ${width}`);
+    }
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+    if (overflow > 0) errors.push(`${name} overflows by ${overflow}px at ${width}`);
+    await page.screenshot({ path: `${reviewDir}/${name}-${width}.png`, animations: "disabled" });
+  }
+  await page.setViewportSize(original);
+}
 async function signup(address) {
-  await click("Explore More");
-  await click("Sign Up");
+  await click("Get Started");
+  await page.locator("#username").waitFor();
+  if (address === email) await review("signup", [viewports[0], viewports[2]]);
   await page.fill("#username", "Demo farmer");
   await page.fill("#signup-email", address);
   await page.fill("#signup-password", password);
@@ -112,7 +147,29 @@ const fitsScreen = async () => assert.equal(await page.evaluate(() =>
   document.documentElement.scrollWidth <= window.innerWidth), true, "Mobile view overflows the screen");
 try {
   await page.goto("http://127.0.0.1:4173");
+  if (reviewDir) {
+    await page.locator('.farm-layer[data-ready="true"]').waitFor();
+    console.log("Farm:", await page.locator(".farm-layer canvas").count() ? "WebGL" : "fallback");
+    await click("Pause animations");
+    for (const mode of ["Cloudy","Rainy","Sunset","Night","Sunny"]) {
+      await click(mode);
+      assert.equal(await page.getByRole("button", { name:mode, exact:true }).getAttribute("aria-pressed"), "true");
+    }
+    await review("home");
+    if (await page.locator(".farm-layer canvas").count()) await click("Inspect AI drone");
+    else await click("View Interactive Demo");
+    await click("Reset view");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await click("Open menu");
+    await page.locator("#navigation").getByText("Sign In").click();
+    await page.locator("#email").waitFor();
+    await review("login", [viewports[2]]);
+    await click("Back to home");
+    await page.setViewportSize({ width:1440, height:900 });
+    console.log("PASS farm controls, mobile menu and sign-in navigation");
+  }
   await signup(email);
+  await review("dashboard");
   assert.equal(requests.some(path => path.includes("/AIAssistant-")), false);
   await click("Open profile menu");
   await click("Edit Profile");
@@ -123,12 +180,15 @@ try {
   console.log("PASS signup, dashboard and deferred chat");
   await nav("Weather & Irrigation");
   await visible("5-Day Forecast");
+  await review("weather", [viewports[1], viewports[3]]);
   await nav("Market Prices");
   await visible("Test market");
+  await review("market", [viewports[3]]);
   await nav("Yield Prediction");
   await page.selectOption("#crop-select", "Rice");
   await click("Predict");
   await visible("52.1 quintals/hectare");
+  await review("yield", [viewports[3]]);
   await page.selectOption("#crop-select", "Corn");
   assert.equal(await page.getByText("52.1 quintals/hectare").count(), 0);
   await nav("Disease Detection");
@@ -139,9 +199,11 @@ try {
   await click("Analyze Image");
   await visible("Healthy leaf");
   await visible("98.0%");
+  await review("scan", [viewports[1], viewports[3]]);
   console.log("PASS forecast, market, yield and scan");
   await nav("Farm Logbook");
   await click("Add Record");
+  await review("record", [viewports[3]]);
   await page.locator("form input[type=text]").first().fill("Rice");
   await page.locator("form input[type=date]").first().fill("2025-01-01");
   await page.locator("form input[type=date]").last().fill("2030-01-01");
@@ -161,6 +223,7 @@ try {
   await page.getByPlaceholder("Share your thoughts...").fill("When to plant?");
   await submit();
   await visible("Post created successfully!");
+  await review("community", [viewports[0], viewports[3]]);
   await click("Like this post, currently 0 likes");
   await click("Comment");
   await page.getByLabel("Reply text input").fill("Demo reply");
@@ -173,6 +236,16 @@ try {
   await visible("Post deleted successfully!");
   console.log("PASS logbook, activity, community post, like and reply");
   await nav("Settings");
+  if (reviewDir) {
+    await page.getByLabel("Theme", {exact:true}).selectOption("dark");
+    await page.locator('html[data-theme="dark"]').waitFor();
+    await visible("Saved");
+    await page.evaluate(() => window.scrollTo(0,0));
+    await review("settings", [viewports[1], viewports[3]]);
+    await page.getByLabel("Theme", {exact:true}).selectOption("light");
+    await page.locator('html[data-theme="light"]').waitFor();
+    await visible("Saved");
+  }
   await click("Open chat");
   await page.getByLabel("Message", { exact: true }).fill("First attempt");
   await click("Send message");
@@ -181,6 +254,7 @@ try {
   await page.getByLabel("Message", { exact: true }).fill("Irrigation");
   await click("Send message");
   await visible("Test irrigation answer");
+  await review("assistant", [viewports[2]]);
   await click("Close chat");
   await page.getByRole("checkbox", { name: /Save chat history/ }).uncheck();
   await page.getByRole("checkbox", { name: /Streaming responses/ }).uncheck();
@@ -217,7 +291,7 @@ try {
   await nav("Settings");
   await click("Logout");
   await page.evaluate(() => localStorage.clear());
-  await click("Explore More");
+  await click("Sign In");
   await page.fill("#email", email);
   await page.fill("#password", password);
   await submit();

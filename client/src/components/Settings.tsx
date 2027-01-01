@@ -10,7 +10,6 @@ import {
   Palette,
   RefreshCcw,
   Shield,
-  Sparkles,
   Trash2,
   Wand2,
 } from "lucide-react";
@@ -45,7 +44,7 @@ function SectionCard({
   return (
     <motion.section
       {...cardMotion}
-      className="bg-white rounded-2xl border border-gray-200 shadow-sm p-5 md:p-6"
+      className="surface settings-group"
     >
       <div className="flex items-center gap-3 mb-5">
         <div className="w-11 h-11 rounded-2xl bg-green-50 text-green-600 flex items-center justify-center">
@@ -282,25 +281,18 @@ const SettingsPanel: React.FC = () => {
       <motion.div
         initial={{ opacity: 0, y: 10 }}
         animate={{ opacity: 1, y: 0 }}
-        className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-green-600 via-emerald-600 to-sky-600 text-white p-6 md:p-8 shadow-xl"
+        className="settings-head"
       >
-        <div className="absolute inset-0 bg-[radial-gradient(circle_at_top_right,rgba(255,255,255,0.28),transparent_32%),radial-gradient(circle_at_bottom_left,rgba(255,255,255,0.18),transparent_30%)]" />
-        <div className="relative flex items-center justify-between gap-4">
+        <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
-            <div className="inline-flex items-center gap-2 rounded-full bg-white/15 px-3 py-1 text-xs font-medium backdrop-blur">
-              <Sparkles className="h-3.5 w-3.5" />
-              Smart farm control center
-            </div>
-            <h2 className="mt-3 text-2xl md:text-3xl font-bold">Settings</h2>
-            <p className="mt-2 max-w-2xl text-sm md:text-base text-white/85">
-              Tune AgroNex for {currentUserLabel}. Changes save automatically.
+            <span className="eyeline">Account preferences</span>
+            <h1 className="view-title">Settings</h1>
+            <p className="text-sm text-gray-600">
+              {currentUserLabel} · Changes save automatically.
             </p>
           </div>
           <div role="status" className="flex flex-col items-end gap-2 text-right">
-            <div className="rounded-2xl bg-white/15 px-4 py-3 backdrop-blur">
-              <div className="text-xs uppercase tracking-widest text-white/70">Status</div>
-              <div className="font-semibold">{status || "Ready"}</div>
-            </div>
+            <div className="rounded-xl bg-green-50 text-green-800 px-4 py-2 text-sm font-semibold">{status || "Ready"}</div>
           </div>
         </div>
       </motion.div>

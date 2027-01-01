@@ -16,24 +16,25 @@ export default function Button({
   className = '',
   ...props
 }: ButtonProps) {
-  const baseClasses = 'font-medium rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed min-h-12 min-w-12';
+  const baseClasses = 'action-button font-semibold disabled:opacity-50 disabled:cursor-not-allowed min-h-11 min-w-11';
   
   const variants = {
-    primary: 'bg-green-600 text-white hover:bg-green-700',
-    secondary: 'bg-blue-600 text-white hover:bg-blue-700',
+    primary: 'action-main',
+    secondary: 'action-secondary',
     danger: 'bg-red-600 text-white hover:bg-red-700',
     ghost: 'text-gray-700 hover:bg-gray-100',
   };
   
   const sizes = {
     sm: 'px-3 py-1 text-sm',
-    md: 'px-4 py-2 text-base',
-    lg: 'px-6 py-3 text-lg',
+    md: 'px-4 py-2 text-sm',
+    lg: 'px-6 py-3 text-base',
   };
   
   return (
     <button
       disabled={disabled || loading}
+      aria-busy={loading}
       className={`${baseClasses} ${variants[variant]} ${sizes[size]} ${className}`}
       {...props}
     >

@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { useUserSettings } from '../contexts/UserSettingsContext';
-import { TrendingUp, Droplets, AlertTriangle, Sprout, Camera, CloudSun, DollarSign, BookOpen } from 'lucide-react';
+import { Thermometer, Droplets, AlertTriangle, Sprout, Camera, CloudSun, IndianRupee, BookOpen, CalendarDays } from 'lucide-react';
 import { WeatherData, Alert, CropRecord } from '../types';
 import { getWeatherData } from '../services/weatherService';
 import { getIrrigationAdvice, getRainDetails } from '../utils/irrigationUtils';
@@ -88,15 +88,15 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate, alerts }) => {
   };
 
   return (
-    <div className="space-y-4 sm:space-y-6">
+    <div className="dashboard">
       {/* Welcome Section */}
-      <div className="bg-gradient-to-r from-green-50 to-blue-50 rounded-xl p-4 sm:p-6 border border-gray-200">
-        <h1 className="text-xl sm:text-2xl font-bold text-gray-800 mb-1 sm:mb-2">
-          Welcome to AgroNex! 🌾
-        </h1>
-        <p className="text-sm sm:text-base text-gray-600">
-          Your comprehensive farming companion for smarter agriculture.
-        </p>
+      <div className="overview-head">
+        <div>
+          <span className="eyeline">{new Date().toLocaleDateString('en-IN',{weekday:'long',day:'numeric',month:'long'})}</span>
+          <h1>Farm overview</h1>
+          <p>{user?.displayName ? `Welcome, ${user.displayName}. ` : ''}Check today’s conditions and plan your fieldwork.</p>
+        </div>
+        <img src="/farm.webp" width="235" height="176" alt="" />
       </div>
 
       {/* Critical Alerts */}
@@ -115,8 +115,8 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate, alerts }) => {
           </div>
         </div>
       ) : (
-        <div className="flex flex-col items-center justify-center p-6 text-center bg-white rounded-lg border border-gray-200">
-          <AlertTriangle className="w-10 h-10 text-gray-300 mb-2" />
+        <div role="status" className="flex items-center gap-2 px-4 py-3 bg-white rounded-xl border border-gray-200">
+          <AlertTriangle className="w-4 h-4 text-gray-500" />
           <p className="text-gray-600 font-medium text-sm">
             {!settings.notifications.enabled ? 'Alerts disabled' :
               alerts.find(a => a.id === 'unavailable' || a.title === 'Enable Location')?.title ??
@@ -136,13 +136,13 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate, alerts }) => {
         Device location unavailable. Weather uses fallback coordinates: {weather.fallbackLocation}.
       </p>}
       {/* Quick Stats */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-6">
+      <div className="stats grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <QuickStatCard
           label="Temperature"
           value={settings.weather.units === 'imperial'
             ? `${weather ? Math.round(weather.temperature * 9 / 5 + 32) : '--'}°F`
             : `${weather?.temperature ?? '--'}°C`}
-          icon={<TrendingUp className="w-5 h-5 sm:w-6 sm:h-6 text-orange-600" />}
+          icon={<Thermometer />}
           change={loading ? 'Loading weather' : error ? 'Unavailable' : 'Current weather'}
         />
         <QuickStatCard
@@ -168,25 +168,25 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate, alerts }) => {
       </div>
 
       {/* Today's Recommendations */}
-      <Card header={<h3 className="text-base sm:text-lg font-semibold text-gray-800">Today's Recommendations</h3>}>
+      <Card className="recommendations" header={<h3>Today's Recommendations</h3>}>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
-          <div className="bg-green-50 border border-green-200 rounded-lg p-3 sm:p-4">
-            <h4 className="font-medium text-green-800 mb-1 text-sm sm:text-base">🌱 Irrigation</h4>
-            <p className="text-xs sm:text-sm text-green-700">
+          <div>
+            <h4><Droplets/> Irrigation</h4>
+            <p>
               {weather ? `Based on current humidity (${weather.humidity}%) and ${getRainDetails(weather)}, ${getIrrigationAdvice(weather)}.` : 'Weather data is unavailable; check again before changing irrigation.'}
             </p>
           </div>
-          <div className="bg-blue-50 border border-blue-200 rounded-lg p-3 sm:p-4">
-            <h4 className="font-medium text-blue-800 mb-1 text-sm sm:text-base">🔬 Crop Monitoring</h4>
-            <p className="text-xs sm:text-sm text-blue-700">
+          <div>
+            <h4><Sprout/> Crop Monitoring</h4>
+            <p>
               {weather && !weather.fallbackLocation && weather.humidity > 75
                 ? `High humidity (${weather.humidity}%) — inspect crops for early signs of fungal disease.`
                 : 'Regular monitoring is recommended.'}
             </p>
           </div>
-          <div className="bg-yellow-50 border border-yellow-200 rounded-lg p-3 sm:p-4">
-            <h4 className="font-medium text-yellow-800 mb-1 text-sm sm:text-base">☀️ Weather</h4>
-            <p className="text-xs sm:text-sm text-yellow-700">
+          <div>
+            <h4><CloudSun/> Weather</h4>
+            <p>
               {weather && weather.temperature > 35
                 ? `High temperature (${weather.temperature}°C). Ensure adequate watering and consider shade nets.`
                 : weather && weather.temperature < 15
@@ -194,9 +194,9 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate, alerts }) => {
                 : weather ? `Temperature is ${weather.temperature}°C — favorable for most crops. Wind: ${weather.windSpeed} km/h.` : 'Weather data is unavailable.'}
             </p>
           </div>
-          <div className="bg-purple-50 border border-purple-200 rounded-lg p-3 sm:p-4">
-            <h4 className="font-medium text-purple-800 mb-1 text-sm sm:text-base">🎯 Planning</h4>
-            <p className="text-xs sm:text-sm text-purple-700">
+          <div>
+            <h4><CalendarDays/> Planning</h4>
+            <p>
               {activeCrops > 0
                 ? `You have ${activeCrops} active crop${activeCrops > 1 ? 's' : ''} in your logbook. Review upcoming harvest dates regularly.`
                 : `Start tracking your crops using the Farm Logbook for personalized planning advice.`}
@@ -206,7 +206,7 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate, alerts }) => {
       </Card>
 
       {/* Quick Actions */}
-      <Card header={<h3 className="text-base sm:text-lg font-semibold text-gray-800">Quick Actions</h3>}>
+      <Card className="quick-actions" header={<h3>Quick Actions</h3>}>
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4">
           <button
             onClick={() => onNavigate('disease-detection')}
@@ -226,7 +226,7 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate, alerts }) => {
             onClick={() => onNavigate('market-prices')}
             className="p-3 sm:p-4 bg-yellow-50 hover:bg-yellow-100 active:bg-yellow-200 rounded-lg border border-yellow-200 transition-colors text-left min-h-[80px] sm:min-h-[90px]"
           >
-            <DollarSign className="w-6 h-6 text-yellow-600 mb-1 sm:mb-2" />
+            <IndianRupee className="w-6 h-6 mb-1 sm:mb-2" />
             <div className="text-xs sm:text-sm font-medium text-gray-800">Market Prices</div>
           </button>
           <button

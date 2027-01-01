@@ -8,8 +8,8 @@ export const tokens = {
     '2xl': '2.5rem', // 40px
   },
   colors: {
-    primary: '#28a745',     // green-600
-    secondary: '#3b82f6',   // blue-600
+    primary: '#102f24',
+    secondary: '#24754a',
     danger: '#dc2626',      // red-600
     warning: '#f59e0b',     // amber-500
     success: '#10b981',     // emerald-500

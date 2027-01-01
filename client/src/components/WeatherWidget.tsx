@@ -132,11 +132,12 @@ const WeatherWidget: React.FC = () => {
   }
 
   return (
-    <div className="bg-gradient-to-br from-blue-50 to-green-50 rounded-xl shadow-sm border border-gray-200 p-6">
+    <div className="surface weather-report p-4 lg:p-6">
       {/* Current Weather */}
       <div className="flex items-center justify-between mb-6">
         <div>
-          <h3 className="text-xl font-bold text-gray-800 mb-1">Current Weather</h3>
+          <span className="eyeline">Field conditions</span>
+          <h1 className="view-title">Current Weather</h1>
           <p className="text-sm text-gray-600">
             {weather.fallbackLocation ? `Using fallback coordinates: ${weather.fallbackLocation}` :
               settings.weather.locationLabel || 'Device location'}
@@ -145,7 +146,7 @@ const WeatherWidget: React.FC = () => {
         {getWeatherIcon(weather.condition)}
       </div>
 
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
+      <div className="weather-metrics grid grid-cols-2 lg:grid-cols-4 gap-3 mb-6">
         <div className="text-center">
           <Thermometer className="w-5 h-5 text-red-500 mx-auto mb-1" />
           <p className="text-2xl font-bold text-gray-800">{display?.temperature}{display?.unit.temp}</p>
@@ -169,7 +170,7 @@ const WeatherWidget: React.FC = () => {
       </div>
 
       {/* Irrigation Advice */}
-      <div className="bg-white rounded-lg p-4 mb-6">
+      <div className="bg-green-50 rounded-xl p-4 mb-6">
         <div className="flex items-center space-x-2 mb-2">
           <Droplets className="w-4 h-4 text-green-600" />
           <h4 className="font-semibold text-gray-800">Irrigation Advice</h4>
@@ -180,7 +181,7 @@ const WeatherWidget: React.FC = () => {
       {/* 5-Day Forecast */}
       <div>
         <h4 className="font-semibold text-gray-800 mb-3">5-Day Forecast</h4>
-        <div className="space-y-2">
+        <div className="forecast-list">
           {(display?.forecast || weather.forecast).map((day, index) => (
             <div key={index} className="flex items-center justify-between bg-white rounded-lg p-3">
               <div className="flex items-center space-x-3">

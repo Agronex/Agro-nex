@@ -2,9 +2,6 @@ import React, { useState } from "react";
 import { createUserWithEmailAndPassword, updateProfile } from "firebase/auth";
 import { auth, db } from "../firebase";
 import { signInWithGoogle } from "../services/googleSignIn";
-import { motion, AnimatePresence } from "framer-motion";
-import Login from "./Login";
-import farmImg from "../images/farm2.jpg";
 import { doc, setDoc } from "firebase/firestore";
 import Button from "./Button";
 import Input from "./Input";
@@ -18,7 +15,7 @@ const GoogleIcon = () => (
   </svg>
 );
 
-const Signup: React.FC = () => {
+const Signup: React.FC<{ onSwitch: () => void }> = ({ onSwitch }) => {
   const [email, setEmail] = useState("");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -31,7 +28,6 @@ const Signup: React.FC = () => {
   const [success, setSuccess] = useState(false);
   const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
-  const [showLogin, setShowLogin] = useState(false);
 
   const isValidEmail = (email: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 
@@ -72,7 +68,7 @@ const Signup: React.FC = () => {
         bio: "",
       });
       setSuccess(true);
-      setTimeout(() => setShowLogin(true), 1500);
+      setTimeout(onSwitch, 1500);
     } catch (err: any) {
       setError(mapFirebaseError(err));
       setLoading(false);
@@ -93,57 +89,12 @@ const Signup: React.FC = () => {
   };
 
   return (
-    <AnimatePresence mode="wait">
-      {showLogin ? (
-        <motion.div
-          key="login"
-          initial={{ opacity: 0, x: 300 }}
-          animate={{ opacity: 1, x: 0 }}
-          exit={{ opacity: 0, x: -300 }}
-          transition={{ duration: 0.6, ease: "easeInOut" }}
-        >
-          <Login />
-        </motion.div>
-      ) : (
-        <motion.div
-          key="signup"
-          className="flex min-h-screen bg-gray-50"
-          initial={{ opacity: 0, x: -300 }}
-          animate={{ opacity: 1, x: 0 }}
-          exit={{ opacity: 0, x: 300 }}
-          transition={{ duration: 0.6, ease: "easeInOut" }}
-        >
-          {/* Left Illustration — hidden on mobile */}
-          <div
-            className="hidden md:flex w-1/2 bg-cover bg-center relative text-white items-center justify-center"
-            style={{ backgroundImage: `url(${farmImg})` }}
-          >
-            <div className="absolute inset-0 bg-black bg-opacity-50" />
-            <div className="relative text-center px-8">
-              <h1 className="text-4xl font-extrabold mb-4 drop-shadow-lg">Join AgroNex</h1>
-              <p className="text-lg font-semibold drop-shadow-md">Empowering farmers with smart technology.</p>
-            </div>
-          </div>
+            <section className="auth-card">
+              <span className="eyeline">Join AgroNex</span>
+              <h1>Create Account</h1>
 
-          {/* Right Signup Form */}
-          <div className="flex w-full md:w-1/2 items-center justify-center p-4 sm:p-8 overflow-y-auto">
-            <motion.div
-              className="bg-white p-6 sm:p-8 rounded-xl shadow-lg w-full max-w-md my-4"
-              initial={{ scale: 0.8, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              transition={{ duration: 0.5 }}
-            >
-              {/* Mobile logo */}
-              <div className="md:hidden text-center mb-6">
-                <span className="text-3xl">🌿</span>
-                <h1 className="text-2xl font-extrabold text-green-700 mt-1">AgroNex</h1>
-                <p className="text-sm text-gray-500">Smart farming companion</p>
-              </div>
-
-              <h2 className="text-2xl font-bold mb-6 text-gray-800">Create Account</h2>
-
-              {error && <p className="text-red-600 mb-4 p-3 bg-red-50 border border-red-200 rounded-lg text-sm">{error}</p>}
-              {success && <p className="text-green-600 mb-4 p-3 bg-green-50 border border-green-200 rounded-lg text-sm">✓ Account created successfully!</p>}
+              {error && <p role="alert" className="text-red-600 mb-4 p-3 bg-red-50 border border-red-200 rounded-lg text-sm">{error}</p>}
+              {success && <p role="status" className="text-green-600 mb-4 p-3 bg-green-50 border border-green-200 rounded-lg text-sm">Account created successfully!</p>}
 
               {/* Google Sign-Up */}
               <button
@@ -167,19 +118,19 @@ const Signup: React.FC = () => {
               </div>
 
               <form onSubmit={(e) => { e.preventDefault(); handleSignup(); }} className="space-y-4">
-                <Input id="username" type="text" maxLength={100} placeholder="Enter your username" label="Username"
+                <Input id="username" autoComplete="username" type="text" maxLength={100} placeholder="Enter your username" label="Username"
                   value={username} onChange={(e) => { setUsername(e.target.value); setUsernameError(""); }}
                   disabled={loading} error={usernameError} required />
 
-                <Input id="signup-email" type="email" placeholder="Enter your email" label="Email"
+                <Input id="signup-email" autoComplete="email" type="email" placeholder="Enter your email" label="Email"
                   value={email} onChange={(e) => { setEmail(e.target.value); setEmailError(""); }}
                   disabled={loading} error={emailError} required />
 
-                <Input id="signup-password" type="password" placeholder="Enter your password" label="Password"
+                <Input id="signup-password" autoComplete="new-password" type="password" placeholder="Enter your password" label="Password"
                   value={password} onChange={(e) => { setPassword(e.target.value); setPasswordError(""); }}
                   disabled={loading} error={passwordError} required />
 
-                <Input id="confirm-password" type="password" placeholder="Confirm your password" label="Confirm Password"
+                <Input id="confirm-password" autoComplete="new-password" type="password" placeholder="Confirm your password" label="Confirm Password"
                   value={confirmPassword} onChange={(e) => { setConfirmPassword(e.target.value); setConfirmPasswordError(""); }}
                   disabled={loading} error={confirmPasswordError} required />
 
@@ -192,16 +143,12 @@ const Signup: React.FC = () => {
 
               <p className="text-center text-gray-700 mt-4 text-sm">
                 Already have an account?{" "}
-                <button onClick={() => setShowLogin(true)} className="text-green-600 hover:underline font-medium py-2 px-2 min-h-[44px]"
+                <button onClick={onSwitch} className="text-green-600 hover:underline font-medium py-2 px-2 min-h-[44px]"
                   disabled={loading || googleLoading}>
                   Login
                 </button>
               </p>
-            </motion.div>
-          </div>
-        </motion.div>
-      )}
-    </AnimatePresence>
+            </section>
   );
 };
 

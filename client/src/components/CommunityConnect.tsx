@@ -286,12 +286,13 @@ const CommunityConnect: React.FC = () => {
     : "New Post";
 
   return (
-    <section className="w-full max-w-4xl mx-auto p-4 md:p-6 bg-white rounded-xl shadow-sm border border-gray-200 mt-0 overflow-hidden">
+    <section className="surface community w-full mx-auto p-4 md:p-6">
       {successMessage && (
         <div className="mb-4 p-4 bg-green-50 border border-green-200 rounded-lg flex items-center justify-between">
-          <p className="text-green-800 font-medium">{successMessage}</p>
+          <p role="status" className="text-green-800 font-medium">{successMessage}</p>
           <button
             onClick={() => setSuccessMessage('')}
+            aria-label="Dismiss confirmation"
             className="text-green-600 hover:text-green-700"
           >
             ✕
@@ -300,9 +301,10 @@ const CommunityConnect: React.FC = () => {
       )}
       {errorMessage && (
         <div className="mb-4 p-4 bg-red-50 border border-red-200 rounded-lg flex items-center justify-between">
-          <p className="text-red-800 font-medium">{errorMessage}</p>
+          <p role="alert" className="text-red-800 font-medium">{errorMessage}</p>
           <button
             onClick={() => setErrorMessage('')}
+            aria-label="Dismiss error"
             className="text-red-600 hover:text-red-700"
           >
             ✕
@@ -310,10 +312,10 @@ const CommunityConnect: React.FC = () => {
         </div>
       )}
       {/* Header */}
-      <div className="flex items-center justify-between mb-6">
+      <div className="flex flex-wrap gap-3 items-center justify-between mb-6">
         <div className="flex items-center space-x-3">
           <Users className="w-6 h-6 text-green-600" />
-          <h2 className="text-xl font-bold text-gray-800">Community Connect</h2>
+          <h1 className="view-title">Community Connect</h1>
         </div>
         <Button
           onClick={() => setShowNewPost(true)}
@@ -332,7 +334,7 @@ const CommunityConnect: React.FC = () => {
       </div>
 
       {/* Filters */}
-      <div className="flex space-x-2 mb-6 overflow-x-auto pb-2">
+      <div className="segments" role="group" aria-label="Filter posts">
         {["all", "question", "tip", "success", "alert"].map((filter) => (
           <button
             key={filter}
@@ -353,7 +355,7 @@ const CommunityConnect: React.FC = () => {
 
       {/* New Post Form */}
       {showNewPost && !isPostDisabled && (
-        <section className="mb-6 bg-gray-50 rounded-lg p-6 border border-gray-200">
+        <section className="mb-6 bg-gray-50 rounded-xl p-3 sm:p-6 border border-gray-200">
           <h3 className="font-semibold text-gray-800 mb-4">Create New Post</h3>
           <form onSubmit={handleSubmitPost} className="space-y-4">
             <div>
@@ -362,6 +364,7 @@ const CommunityConnect: React.FC = () => {
               </label>
               <select
                 value={newPost.category}
+                aria-label="Category"
                 onChange={(e) =>
                   setNewPost({
                     ...newPost,
@@ -385,6 +388,7 @@ const CommunityConnect: React.FC = () => {
                 type="text"
                 maxLength={200}
                 value={newPost.title}
+                aria-label="Title"
                 onChange={(e) =>
                   setNewPost({ ...newPost, title: e.target.value })
                 }
@@ -402,6 +406,7 @@ const CommunityConnect: React.FC = () => {
                 rows={4}
                 maxLength={500}
                 value={newPost.content}
+                aria-label="Description"
                 onChange={(e) =>
                   setNewPost({ ...newPost, content: e.target.value })
                 }
@@ -455,7 +460,7 @@ const CommunityConnect: React.FC = () => {
           >
             <div className="flex items-start justify-between mb-3">
               <div className="flex items-center space-x-3">
-                <div className="w-10 h-10 bg-gradient-to-r from-green-400 to-blue-500 rounded-full flex items-center justify-center text-white font-semibold">
+                <div className="w-10 h-10 shrink-0 bg-green-800 rounded-full flex items-center justify-center text-white font-semibold">
                   {post.author ? post.author[0].toUpperCase() : "A"}
                 </div>
                 <div>
@@ -492,7 +497,7 @@ const CommunityConnect: React.FC = () => {
               <p className="text-gray-800 mb-4">{post.content}</p>
             </section>
 
-            <div className="flex items-center space-x-4 text-sm text-gray-700">
+            <div className="flex flex-wrap items-center gap-1 text-sm text-gray-700">
               <button
                 onClick={() => handleLike(post.id)}
                 disabled={likeInProgress.has(post.id) || post.likedBy?.includes(currentUser?.uid ?? "")}
@@ -597,7 +602,7 @@ const CommunityConnect: React.FC = () => {
         {filteredPosts.length === 0 && (
           <div className="text-center py-12 animate-fadeIn">
             <MessageCircle className="w-16 h-16 text-gray-300 mx-auto mb-4" />
-            <p className="text-gray-600 font-medium mb-2">No posts yet. Be the first to share!</p>
+            <p className="text-gray-600 font-medium mb-2">{activeFilter === "all" ? "No posts yet. Be the first to share!" : "No posts in this category yet."}</p>
             <p className="text-gray-500">Connect with other farmers and share your experiences.</p>
           </div>
         )}
@@ -605,9 +610,9 @@ const CommunityConnect: React.FC = () => {
 
       {/* Delete Confirmation Modal */}
       {deleteConfirm && (
-        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
-          <div className="bg-white rounded-lg p-6 max-w-sm shadow-lg">
-            <p className="text-gray-800 font-medium mb-6 text-lg">Delete Post?</p>
+        <dialog ref={node=>{ if(node && !node.open) node.showModal() }} aria-labelledby="delete-title" onCancel={()=>setDeleteConfirm(null)} className="confirm-dialog">
+          <div className="p-6 max-w-sm">
+            <p id="delete-title" className="text-gray-800 font-medium mb-6 text-lg">Delete Post?</p>
             <p className="text-gray-600 mb-6">This post will be permanently deleted and cannot be undone.</p>
             <div className="flex gap-3 justify-end">
               <Button
@@ -626,7 +631,7 @@ const CommunityConnect: React.FC = () => {
               </Button>
             </div>
           </div>
-        </div>
+        </dialog>
       )}
     </section>
   );
