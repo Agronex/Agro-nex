@@ -1,6 +1,23 @@
 # Node modules
 node_modules/
-CropDiseaseDetection/
+
+# Separate nested Git repository (never commit as an embedded repo)
+/CropDiseaseDetection/
+
+# Generated training/notebook exports (the deployable copy lives in YieldPrediction/artifacts/)
+/artifacts/
+/YieldPrediction
+
+agronex_production_blueprint
+AgroNex_Yield_Prediction_Training.ipynb
+AUDIT.md
+# Python caches and local virtual environments
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
 # If using pnpm
 .pnpm-store/
 agronex_production_blueprint.md

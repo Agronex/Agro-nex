@@ -9,6 +9,7 @@ import chatRoutes from "./routes/chatRoutes.js";
 import weatherRoutes from "./routes/weatherRoutes.js";
 import alertRoutes from "./routes/alertRoutes.js";
 import diseaseRoutes from "./routes/diseaseRoutes.js";
+import yieldRoutes from "./routes/yieldRoutes.js";
 import marketRoutes from "./routes/marketRoutes.js";
 import { requireUser } from "./services/firebaseAuth.js";
 
@@ -62,9 +63,11 @@ app.get("/health", (_req, res) => {
 // ── Request timeout middleware ────────────────────────────────────────────────
 app.use((req, res, next) => {
   const timeoutMs =
-    /^\/(chat|disease)(\/|$)/i.test(req.path)
-      ? 70000
-      : 30000;
+    /^\/yield(\/|$)/i.test(req.path)
+      ? 95000
+      : /^\/(chat|disease)(\/|$)/i.test(req.path)
+        ? 70000
+        : 30000;
   req.setTimeout(timeoutMs);
   res.setTimeout(timeoutMs);
   next();
@@ -92,6 +95,7 @@ app.use("/chat", aiLimiter, requireUser, express.json({ limit: "512kb" }), chatR
 app.use("/weather", express.json({ limit: "4kb" }), weatherRoutes);
 app.use("/alerts", alertRoutes);
 app.use("/disease", aiLimiter, requireUser, diseaseRoutes);
+app.use("/yield", aiLimiter, requireUser, express.json({ limit: "16kb" }), yieldRoutes);
 app.use("/market-prices", marketRoutes);
 
 // ── 404 handler ───────────────────────────────────────────────────────────────
@@ -127,11 +131,12 @@ function gracefulShutdown(signal) {
     console.log("✅ HTTP server closed.");
     process.exit(0);
   });
-  // Allow an admitted scan (5s queue + two 30s attempts) to finish.
+  // Allow an admitted scan (5s queue + two 30s attempts) or yield prediction
+  // (two 40s attempts) to finish.
   setTimeout(() => {
     console.error("⚠️  Forced shutdown after timeout.");
     process.exit(1);
-  }, 75000).unref();
+  }, 100000).unref();
 }
 if (server) {
   server.requestTimeout = 70000;

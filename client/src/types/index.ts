@@ -67,17 +67,123 @@ export interface Alert {
   read: boolean;
 }
 
-export interface YieldPrediction {
-  cropName: string;
-  expectedYield: number;
-  confidence: number;
-  factors: {
-    weather: number;
-    soil: number;
-    irrigation: number;
-    pestControl: number;
+export type YieldMode = 'pre_sowing' | 'in_season';
+
+export interface YieldRequest {
+  mode: YieldMode;
+  crop: string;
+  season: string;
+  year: number;
+  state: string;
+  district?: string;
+  latitude?: number;
+  longitude?: number;
+  area_ha?: number;
+}
+
+export interface YieldOptions {
+  schema_version: string;
+  crops: string[];
+  seasons: string[];
+  crop_seasons: Record<string, string[]>;
+  states: string[];
+  districts: Record<string, string[]>;
+  min_year: number;
+  max_year: number;
+  harvest_duration_days: Record<string, [number, number]>;
+  harvest_duration_note: string | null;
+  stress_rule_flags: string[];
+  stress_rule_note: string | null;
+  caveat: string | null;
+}
+
+export interface YieldStressAssessment {
+  window_prefix: string;
+  window: string;
+  window_days: number;
+  flags: Record<string, boolean>;
+  active_flags: string[];
+  note: string;
+}
+
+export interface YieldResult {
+  schema_version: string;
+  model: {
+    package_version: string | null;
+    mode: YieldMode;
+    model_name: string | null;
+    model_file: string | null;
+    selection_metric: string | null;
+    validation_rmse_log: number | null;
+    training_label_years: string | null;
+    history_label_years: string | null;
   };
-  recommendations: string[];
+  resolved_request: {
+    mode: YieldMode;
+    crop: string;
+    season: string;
+    year: number;
+    state: string;
+    district: string;
+  };
+  prediction: {
+    unit: string;
+    yield_q_ha: number;
+    interval_90_q_ha: [number, number];
+    historical_baseline_q_ha: number;
+    vs_historical_baseline_pct: number | null;
+    low_yield_definition: string;
+    low_yield_threshold_q_ha: number;
+    low_yield_risk: number | null;
+    low_yield_risk_note: string;
+    harvest: {
+      area_ha: number;
+      total_harvest_tonnes: number;
+      total_harvest_interval_90_tonnes: [number, number];
+    } | null;
+    /** Always null: the browser never supplies a price, so revenue is never computed. */
+    gross_revenue: null;
+    rule_based_stress: YieldStressAssessment;
+    indicative_harvest_window: {
+      earliest: string;
+      latest: string;
+      basis: string;
+      learned_from_labels: boolean;
+    };
+  };
+  uncertainty: {
+    level: number;
+    method: string;
+    q_log: number;
+    n_calibration_residuals: number;
+    calibration_source: string | null;
+    note: string;
+  };
+  provenance: {
+    location: {
+      source: string;
+      coordinate_source: string;
+      coordinate_confidence: string;
+      latitude: number;
+      longitude: number;
+      district: string;
+      note: string;
+    };
+    weather: {
+      source: string;
+      requested_window: { start: string; end: string };
+      variables: string[];
+      note: string;
+    };
+    history: {
+      source: string;
+      time_aware_history_function: string;
+      target_year_labels_excluded_before: number;
+      latest_label_year_used: number | null;
+      baseline_source_code: number | null;
+    };
+    warnings: string[];
+  };
 }
 
 export type ChatRole = 'user' | 'assistant' | 'system';

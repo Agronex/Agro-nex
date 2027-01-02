@@ -1,164 +1,728 @@
-import React, { useState } from 'react';
-import { BarChart3, Target, TrendingUp } from 'lucide-react';
-import { YieldPrediction as YieldPredictionType } from '../types';
-import { getYieldPrediction } from '../services/cropDataService';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  BarChart3,
+  CalendarRange,
+  CloudSun,
+  Info,
+  RefreshCw,
+  Sprout,
+} from 'lucide-react';
+import { useAuth } from '../contexts/AuthContext';
+import { getYieldOptions, predictYield } from '../services/yieldService';
+import type { YieldMode, YieldOptions, YieldRequest, YieldResult } from '../types';
 import LoadingSpinner from './LoadingSpinner';
 
+// Minimal offline fallbacks so the form still renders if /yield/options fails.
+// The server remains the single source of truth for validation and districts.
+const FALLBACK_SEASONS = ['Kharif', 'Rabi', 'Summer', 'Autumn', 'Winter', 'Whole Year'];
+const FALLBACK_CROPS = ['Rice', 'Wheat', 'Maize', 'Tomato', 'Onion', 'Potato', 'Cotton', 'Sugarcane'];
+const FALLBACK_CROP_SEASONS: Record<string, string[]> = {
+  Rice: FALLBACK_SEASONS,
+  Wheat: ['Kharif', 'Rabi', 'Summer', 'Winter', 'Whole Year'],
+  Maize: FALLBACK_SEASONS,
+  Tomato: ['Kharif', 'Rabi', 'Whole Year'],
+  Onion: FALLBACK_SEASONS,
+  Potato: FALLBACK_SEASONS,
+  Cotton: FALLBACK_SEASONS,
+  Sugarcane: FALLBACK_SEASONS,
+};
+const FALLBACK_STATES = [
+  'Andaman and Nicobar Islands', 'Andhra Pradesh', 'Arunachal Pradesh', 'Assam', 'Bihar',
+  'Chandigarh', 'Chhattisgarh', 'Dadra and Nagar Haveli', 'Goa', 'Gujarat', 'Haryana',
+  'Himachal Pradesh', 'Jammu and Kashmir', 'Jharkhand', 'Karnataka', 'Kerala', 'Madhya Pradesh',
+  'Maharashtra', 'Manipur', 'Meghalaya', 'Mizoram', 'Nagaland', 'Odisha', 'Puducherry', 'Punjab',
+  'Rajasthan', 'Sikkim', 'Tamil Nadu', 'Telangana', 'Tripura', 'Uttar Pradesh', 'Uttarakhand',
+  'West Bengal',
+];
+const FALLBACK_MIN_YEAR = 1998;
+const FALLBACK_MAX_YEAR = 2100;
+const FALLBACK_CAVEAT =
+  'Model trained on 1998–2010 labels and backtested on 2012–2014; it is not trained on current-season labels. Retrain on newer verified data before operational use.';
+
+const MODE_OPTIONS: Array<{ value: YieldMode; label: string }> = [
+  { value: 'in_season', label: 'In-season' },
+  { value: 'pre_sowing', label: 'Pre-sowing' },
+];
+const MODE_LABELS: Record<YieldMode, string> = {
+  in_season: 'In-season',
+  pre_sowing: 'Pre-sowing',
+};
+const MODE_HINTS: Record<YieldMode, string> = {
+  in_season: 'Uses weather from the season start through the model’s in-season cutoff, plus prior-year yield history.',
+  pre_sowing: 'Uses weather before the season starts and prior-year yield history only.',
+};
+const STRESS_LABELS: Record<string, string> = {
+  heat_stress_watch: 'Heat stress watch',
+  dry_spell_watch: 'Dry spell watch',
+  heavy_rain_watch: 'Heavy rain watch',
+  water_deficit_watch: 'Water deficit watch',
+  low_surface_wetness_watch: 'Low surface wetness watch',
+};
+
+const formatNumber = (value: number, digits = 1) =>
+  value.toLocaleString('en-IN', { minimumFractionDigits: digits, maximumFractionDigits: digits });
+
+const formatArea = (value: number) =>
+  value.toLocaleString('en-IN', { maximumFractionDigits: 2 });
+
+function signedPercent(value: number | null): string {
+  if (value === null) return 'n/a';
+  return `${value > 0 ? '+' : ''}${value.toFixed(1)}%`;
+}
+
+function formatRisk(risk: number | null): string {
+  if (risk === null) return 'Not available';
+  if (risk > 0 && risk < 0.001) return '<0.1%';
+  if (risk > 0.999 && risk < 1) return '>99.9%';
+  return `${(risk * 100).toFixed(1)}%`;
+}
+
+function describeWarning(warning: string): string {
+  const stale = /^history_features_stale_by_(\d+)_year\(s\): latest clean yield label year is (\d+)/.exec(warning);
+  if (stale) {
+    return `Historical yield features are ${stale[1]} year(s) behind the target year (latest clean yield label year: ${stale[2]}).`;
+  }
+  if (warning.startsWith('history_features_stale_by_')) return warning.replace(/_/g, ' ');
+  if (warning === 'district_crop_not_historically_observed_history_uses_state_or_national_fallbacks') {
+    return 'This crop has no historical district record here; history features fall back to state or national data.';
+  }
+  if (warning === 'crop_not_historically_observed_in_state') {
+    return 'This crop has no historical record in this state; history features fall back to national data.';
+  }
+  if (warning === 'district_not_in_crosswalk_history_may_fall_back_to_state_or_national') {
+    return 'The district is not in the historical crosswalk; history features may fall back to state or national data.';
+  }
+  return warning.replace(/_/g, ' ');
+}
+
 const YieldPrediction: React.FC = () => {
-  const [cropName, setCropName] = useState('');
-  const [prediction, setPrediction] = useState<YieldPredictionType | null>(null);
-  const [loading, setLoading] = useState(false);
+  const { user } = useAuth();
+  const optionsAbort = useRef<AbortController | null>(null);
+  const predictAbort = useRef<AbortController | null>(null);
+  const optionsRef = useRef<YieldOptions | null>(null);
 
-  const handlePredict = async () => {
-    if (!cropName.trim()) return;
+  const [options, setOptions] = useState<YieldOptions | null>(null);
+  const [optionsLoading, setOptionsLoading] = useState(true);
+  const [optionsError, setOptionsError] = useState('');
 
-    setLoading(true);
+  const [mode, setMode] = useState<YieldMode>('in_season');
+  const [crop, setCrop] = useState('');
+  const [season, setSeason] = useState('');
+  const [yearInput, setYearInput] = useState(() => String(new Date().getFullYear()));
+  const [stateName, setStateName] = useState('');
+  const [locationMode, setLocationMode] = useState<'district' | 'coordinates'>('district');
+  const [district, setDistrict] = useState('');
+  const [latitude, setLatitude] = useState('');
+  const [longitude, setLongitude] = useState('');
+  const [areaInput, setAreaInput] = useState('');
+
+  const [formError, setFormError] = useState('');
+  const [predicting, setPredicting] = useState(false);
+  const [result, setResult] = useState<YieldResult | null>(null);
+
+  useEffect(() => () => {
+    optionsAbort.current?.abort();
+    predictAbort.current?.abort();
+  }, []);
+
+  const loadOptions = useCallback(async () => {
+    if (!user) return;
+    optionsAbort.current?.abort();
+    const controller = new AbortController();
+    optionsAbort.current = controller;
+    setOptionsLoading(true);
+    setOptionsError('');
     try {
-      const result = await getYieldPrediction(cropName);
-      setPrediction(result);
+      const token = await user.getIdToken();
+      const loaded = await getYieldOptions(token, controller.signal);
+      if (controller.signal.aborted) return;
+      optionsRef.current = loaded;
+      setOptions(loaded);
+      setYearInput((current) => {
+        const parsed = Number(current);
+        if (Number.isInteger(parsed) && parsed >= loaded.min_year && parsed <= loaded.max_year) return current;
+        const fallbackYear = Math.min(loaded.max_year, Math.max(loaded.min_year, new Date().getFullYear()));
+        return String(fallbackYear);
+      });
     } catch (error) {
-      console.error('Yield prediction failed:', error);
+      if (controller.signal.aborted) return;
+      setOptionsError(error instanceof Error ? error.message : 'Location and crop options could not be loaded.');
+      // District lookup needs the server's district list; coordinates still work.
+      if (!optionsRef.current) setLocationMode('coordinates');
     } finally {
-      setLoading(false);
+      if (optionsAbort.current === controller) setOptionsLoading(false);
+    }
+  }, [user]);
+
+  useEffect(() => {
+    void loadOptions();
+  }, [loadOptions]);
+
+  const crops = options?.crops ?? FALLBACK_CROPS;
+  const cropSeasons = options?.crop_seasons ?? FALLBACK_CROP_SEASONS;
+  const availableSeasons = crop ? (cropSeasons[crop] ?? []) : [];
+  const states = options?.states ?? FALLBACK_STATES;
+  const districts = stateName ? (options?.districts[stateName] ?? []) : [];
+  const minYear = options?.min_year ?? FALLBACK_MIN_YEAR;
+  const maxYear = options?.max_year ?? FALLBACK_MAX_YEAR;
+
+  const clearResult = () => {
+    setResult(null);
+    setFormError('');
+  };
+
+  const handleCropChange = (value: string) => {
+    setCrop(value);
+    setSeason((current) => ((cropSeasons[value] ?? []).includes(current) ? current : ''));
+    clearResult();
+  };
+
+  const handleStateChange = (value: string) => {
+    setStateName(value);
+    setDistrict((current) => ((options?.districts[value] ?? []).includes(current) ? current : ''));
+    clearResult();
+  };
+
+  const buildRequest = (): { request?: YieldRequest; error?: string } => {
+    if (!crop) return { error: 'Choose a crop.' };
+    if (!season) return { error: 'Choose a season for this crop.' };
+
+    const yearText = yearInput.trim();
+    const year = Number(yearText);
+    if (!/^\d+$/.test(yearText) || !Number.isInteger(year) || year < minYear || year > maxYear) {
+      return { error: `Enter a year between ${minYear} and ${maxYear}.` };
+    }
+    if (!stateName) return { error: 'Choose a state or union territory.' };
+
+    const request: YieldRequest = { mode, crop, season, year, state: stateName };
+
+    if (locationMode === 'district') {
+      if (!options) return { error: 'Load the location list to use district lookup, or switch to coordinates.' };
+      if (!district) return { error: 'Choose a district, or switch to coordinates.' };
+      request.district = district;
+    } else {
+      const latText = latitude.trim();
+      const lonText = longitude.trim();
+      const lat = Number(latText);
+      const lon = Number(lonText);
+      if (!latText || !lonText || !Number.isFinite(lat) || !Number.isFinite(lon)) {
+        return { error: 'Enter both latitude and longitude, or switch to district lookup.' };
+      }
+      if (lat < 6 || lat > 38 || lon < 67 || lon > 98) {
+        return { error: 'Coordinates must be inside India: latitude 6–38, longitude 67–98.' };
+      }
+      request.latitude = lat;
+      request.longitude = lon;
+      if (district) request.district = district;
+    }
+
+    if (areaInput.trim()) {
+      const area = Number(areaInput.trim());
+      if (!Number.isFinite(area) || area <= 0) {
+        return { error: 'Enter an area in hectares greater than 0, or leave it blank.' };
+      }
+      request.area_ha = area;
+    }
+
+    return { request };
+  };
+
+  const handleSubmit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!user || predicting) return;
+    const { request, error } = buildRequest();
+    if (error || !request) {
+      setFormError(error ?? 'Check the form and try again.');
+      setResult(null);
+      return;
+    }
+    setFormError('');
+    predictAbort.current?.abort();
+    const controller = new AbortController();
+    predictAbort.current = controller;
+    setPredicting(true);
+    setResult(null);
+    try {
+      const token = await user.getIdToken();
+      const prediction = await predictYield(token, request, controller.signal);
+      if (controller.signal.aborted) return;
+      setResult(prediction);
+    } catch (err) {
+      if (controller.signal.aborted) return;
+      setFormError(err instanceof Error ? err.message : 'Yield prediction failed. Please try again.');
+    } finally {
+      if (predictAbort.current === controller) setPredicting(false);
     }
   };
 
-  const getFactorColor = (score: number) => {
-    if (score >= 90) return 'bg-green-500';
-    if (score >= 75) return 'bg-yellow-500';
-    if (score >= 50) return 'bg-orange-500';
-    return 'bg-red-500';
-  };
-
-  const getFactorLabel = (factor: string) => {
-    switch (factor) {
-      case 'weather': return 'Weather Conditions';
-      case 'soil': return 'Soil Quality';
-      case 'irrigation': return 'Irrigation System';
-      case 'pestControl': return 'Pest Control';
-      default: return factor;
-    }
-  };
-
-  const cropOptions = [
-    'Wheat', 'Rice', 'Corn', 'Tomato', 'Onion', 'Potato', 'Cotton', 'Sugarcane'
-  ];
+  const prediction = result ? result.prediction : null;
+  const scaleMax = prediction
+    ? Math.max(
+        prediction.interval_90_q_ha[1],
+        prediction.yield_q_ha,
+        prediction.historical_baseline_q_ha,
+        1,
+      ) * 1.04
+    : 1;
+  const position = (value: number) => `${Math.min(100, Math.max(0, (value / scaleMax) * 100))}%`;
 
   return (
-    <div className="surface yield-report p-4 lg:p-6">
-      <div className="flex items-center space-x-3 mb-6">
-        <BarChart3 className="w-6 h-6 text-green-600" />
-        <h1 className="view-title">Yield Prediction</h1>
-      </div>
+    <div className="surface yield-report p-4 sm:p-6">
+      <header className="mb-6">
+        <span className="eyeline">Crop model</span>
+        <div className="flex items-center gap-3 mt-2 mb-2">
+          <BarChart3 className="w-6 h-6 text-green-600" aria-hidden="true" />
+          <h1 className="view-title">Yield Prediction</h1>
+        </div>
+        <p className="text-sm text-gray-600 max-w-3xl">
+          Location-specific yield estimates from historical district yield records and live NASA POWER weather.
+          Enter the crop, season, year and an explicit location — no default coordinates are used.
+        </p>
+      </header>
 
-      {/* Crop Selection */}
-      <div className="mb-6">
-        <label htmlFor="crop-select" className="block text-sm font-medium text-gray-700 mb-2">
-          Select Crop
-        </label>
-        <div className="flex flex-wrap gap-3">
-          <select
-            id="crop-select"
-            value={cropName}
-            onChange={(e) => { setCropName(e.target.value); setPrediction(null); }}
-            className="flex-1 px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500 focus:border-green-500"
-          >
-            <option value="">Choose a crop</option>
-            {cropOptions.map((crop) => (
-              <option key={crop} value={crop}>{crop}</option>
+      {optionsError && (
+        <div role="alert" className="yield-notice mb-5">
+          <AlertTriangle className="w-4 h-4" aria-hidden="true" />
+          <div>
+            <p className="font-semibold text-gray-900">Full location list unavailable</p>
+            <p className="text-sm text-gray-700">
+              {optionsError} You can still predict with coordinates using the basic crop and state lists below.
+            </p>
+            <button
+              type="button"
+              onClick={() => void loadOptions()}
+              disabled={optionsLoading}
+              className="action-button action-secondary yield-retry inline-flex items-center justify-center gap-2 mt-2 disabled:opacity-50"
+            >
+              {optionsLoading ? <LoadingSpinner size="sm" /> : <RefreshCw className="w-4 h-4" aria-hidden="true" />}
+              Retry location list
+            </button>
+          </div>
+        </div>
+      )}
+
+      <form onSubmit={handleSubmit} noValidate className="yield-form">
+        <div>
+          <span id="yield-mode-label" className="yield-label">Prediction mode</span>
+          <div className="segments mt-2" role="group" aria-labelledby="yield-mode-label">
+            {MODE_OPTIONS.map((option) => (
+              <button
+                key={option.value}
+                type="button"
+                aria-pressed={mode === option.value}
+                onClick={() => { setMode(option.value); clearResult(); }}
+              >
+                {option.label}
+              </button>
             ))}
-          </select>
+          </div>
+          <p className="text-xs text-gray-600">{MODE_HINTS[mode]}</p>
+        </div>
+
+        <div className="yield-grid">
+          <div className="yield-field">
+            <label htmlFor="yield-crop">Crop</label>
+            <select id="yield-crop" value={crop} onChange={(event) => handleCropChange(event.target.value)}>
+              <option value="">Select crop</option>
+              {crops.map((name) => <option key={name} value={name}>{name}</option>)}
+            </select>
+          </div>
+
+          <div className="yield-field">
+            <label htmlFor="yield-season">Season</label>
+            <select
+              id="yield-season"
+              value={season}
+              disabled={!crop}
+              onChange={(event) => { setSeason(event.target.value); clearResult(); }}
+            >
+              <option value="">{crop ? 'Select season' : 'Select crop first'}</option>
+              {availableSeasons.map((name) => <option key={name} value={name}>{name}</option>)}
+            </select>
+          </div>
+
+          <div className="yield-field">
+            <label htmlFor="yield-year">Target year</label>
+            <input
+              id="yield-year"
+              type="number"
+              inputMode="numeric"
+              min={minYear}
+              max={maxYear}
+              step={1}
+              value={yearInput}
+              placeholder={`${minYear}–${maxYear}`}
+              onChange={(event) => { setYearInput(event.target.value); clearResult(); }}
+            />
+            <small>{minYear}–{maxYear}. Historical yield labels end in 2014, so later years warn about stale history.</small>
+          </div>
+
+          <div className="yield-field">
+            <label htmlFor="yield-state">State / UT</label>
+            <select id="yield-state" value={stateName} onChange={(event) => handleStateChange(event.target.value)}>
+              <option value="">Select state</option>
+              {states.map((name) => <option key={name} value={name}>{name}</option>)}
+            </select>
+          </div>
+        </div>
+
+        <fieldset className="yield-location">
+          <legend className="yield-label">Location</legend>
+          <div className="segments mt-2" role="group" aria-label="Location input method">
+            <button
+              type="button"
+              aria-pressed={locationMode === 'district'}
+              onClick={() => { setLocationMode('district'); clearResult(); }}
+            >
+              District lookup
+            </button>
+            <button
+              type="button"
+              aria-pressed={locationMode === 'coordinates'}
+              onClick={() => { setLocationMode('coordinates'); clearResult(); }}
+            >
+              Coordinates
+            </button>
+          </div>
+
+          {locationMode === 'district' ? (
+            <div className="yield-grid">
+              <div className="yield-field">
+                <label htmlFor="yield-district">District</label>
+                <select
+                  id="yield-district"
+                  value={district}
+                  disabled={!stateName || !options}
+                  onChange={(event) => { setDistrict(event.target.value); clearResult(); }}
+                >
+                  <option value="">
+                    {!stateName ? 'Select a state first' : !options ? 'Location list unavailable' : 'Select district'}
+                  </option>
+                  {districts.map((name) => <option key={name} value={name}>{name}</option>)}
+                </select>
+                {stateName && options && districts.length === 0 && (
+                  <small>No crosswalk districts are listed for this state/UT. Switch to coordinates.</small>
+                )}
+              </div>
+            </div>
+          ) : (
+            <>
+              <div className="yield-grid">
+                <div className="yield-field">
+                  <label htmlFor="yield-latitude">Latitude (°N)</label>
+                  <input
+                    id="yield-latitude"
+                    type="number"
+                    inputMode="decimal"
+                    step="any"
+                    min={6}
+                    max={38}
+                    value={latitude}
+                    placeholder="6 to 38"
+                    onChange={(event) => { setLatitude(event.target.value); clearResult(); }}
+                  />
+                </div>
+                <div className="yield-field">
+                  <label htmlFor="yield-longitude">Longitude (°E)</label>
+                  <input
+                    id="yield-longitude"
+                    type="number"
+                    inputMode="decimal"
+                    step="any"
+                    min={67}
+                    max={98}
+                    value={longitude}
+                    placeholder="67 to 98"
+                    onChange={(event) => { setLongitude(event.target.value); clearResult(); }}
+                  />
+                </div>
+                <div className="yield-field">
+                  <label htmlFor="yield-history-district">District for history (optional)</label>
+                  <select
+                    id="yield-history-district"
+                    value={district}
+                    disabled={!stateName || !options}
+                    onChange={(event) => { setDistrict(event.target.value); clearResult(); }}
+                  >
+                    <option value="">
+                      {!stateName ? 'Select a state first' : !options ? 'Location list unavailable' : 'Use state / national history'}
+                    </option>
+                    {districts.map((name) => <option key={name} value={name}>{name}</option>)}
+                  </select>
+                </div>
+              </div>
+              <p className="text-xs text-gray-600 mt-2">
+                Coordinates are used only as entered (India: latitude 6–38, longitude 67–98). Nothing is filled in from your device location.
+              </p>
+            </>
+          )}
+        </fieldset>
+
+        <div className="yield-grid">
+          <div className="yield-field">
+            <label htmlFor="yield-area">Area in hectares (optional)</label>
+            <input
+              id="yield-area"
+              type="number"
+              inputMode="decimal"
+              step="any"
+              min={0}
+              value={areaInput}
+              placeholder="e.g. 100"
+              onChange={(event) => { setAreaInput(event.target.value); clearResult(); }}
+            />
+            <small>Adds total harvest and its 90% range. Revenue is not calculated here.</small>
+          </div>
+        </div>
+
+        {formError && (
+          <div role="alert" className="yield-notice yield-notice-error">
+            <AlertTriangle className="w-4 h-4" aria-hidden="true" />
+            <p>{formError}</p>
+          </div>
+        )}
+
+        <div className="flex flex-col sm:flex-row sm:items-center gap-3 sm:justify-between">
           <button
-            onClick={handlePredict}
-            disabled={!cropName.trim() || loading}
-            className="px-6 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+            type="submit"
+            disabled={predicting}
+            className="action-button action-main yield-submit inline-flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
           >
-            {loading ? (
-              <LoadingSpinner size="sm" />
+            {predicting ? (
+              <>
+                <LoadingSpinner size="sm" />
+                Predicting…
+              </>
             ) : (
-              'Predict'
+              <>
+                <Sprout className="w-4 h-4" aria-hidden="true" />
+                Predict yield
+              </>
             )}
           </button>
-        </div>
-      </div>
-
-      {/* Prediction Results */}
-      {prediction && (
-        <div className="space-y-6">
-          {/* Main Prediction */}
-          <div className="bg-green-50 rounded-xl p-6 border border-green-200" aria-live="polite">
-            <div className="text-center">
-              <Target className="w-12 h-12 text-green-600 mx-auto mb-3" />
-              <h4 className="text-2xl font-bold text-gray-800 mb-2">
-                {prediction.expectedYield.toFixed(1)} quintals/hectare
-              </h4>
-              <p className="text-gray-600">Illustrative estimate for {prediction.cropName}. Local conditions are not measured.</p>
-            </div>
-          </div>
-
-          {/* Factors Analysis */}
-          <div>
-            <h4 className="font-semibold text-gray-800 mb-4">Example growing conditions</h4>
-            <div className="space-y-3">
-              {Object.entries(prediction.factors).map(([factor, score]) => (
-                <div key={factor} className="flex items-center space-x-3">
-                  <span className="w-32 text-sm text-gray-700">{getFactorLabel(factor)}</span>
-                  <div className="flex-1 bg-gray-200 rounded-full h-2">
-                    <div
-                      className={`h-2 rounded-full ${getFactorColor(score)}`}
-                      style={{ width: `${score}%` }}
-                    />
-                  </div>
-                  <span className="w-12 text-sm font-medium text-gray-800">{score}%</span>
-                </div>
-              ))}
-            </div>
-          </div>
-
-          {/* Recommendations */}
-          <div className="bg-blue-50 border border-blue-200 rounded-lg p-4">
-            <h4 className="font-semibold text-blue-800 mb-3 flex items-center">
-              <TrendingUp className="w-4 h-4 mr-2" />
-              Recommendations to Improve Yield
-            </h4>
-            <ul className="space-y-2">
-              {prediction.recommendations.map((recommendation, index) => (
-                <li key={index} className="flex items-start text-sm text-blue-700">
-                  <span className="w-2 h-2 bg-blue-500 rounded-full mt-2 mr-3 flex-shrink-0"></span>
-                  {recommendation}
-                </li>
-              ))}
-            </ul>
-          </div>
-
-          {/* Additional Insights */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div className="bg-yellow-50 border border-yellow-200 rounded-lg p-4">
-              <h5 className="font-semibold text-yellow-800 mb-2">Best Case Scenario</h5>
-              <p className="text-sm text-yellow-700">
-                With optimal conditions: {(prediction.expectedYield * 1.2).toFixed(1)} quintals/hectare
-              </p>
-            </div>
-            <div className="bg-orange-50 border border-orange-200 rounded-lg p-4">
-              <h5 className="font-semibold text-orange-800 mb-2">Conservative Estimate</h5>
-              <p className="text-sm text-orange-700">
-                With current practices: {(prediction.expectedYield * 0.85).toFixed(1)} quintals/hectare
-              </p>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Empty State */}
-      {!prediction && !loading && (
-        <div className="text-center py-12">
-          <BarChart3 className="w-16 h-16 text-gray-300 mx-auto mb-4" />
-          <h4 className="text-lg font-semibold text-gray-600 mb-2">Select a crop to get started</h4>
-          <p className="text-gray-500">
-            Choose a crop to view a reference yield estimate.
+          <p className="text-xs text-gray-600">
+            Live prediction fetches NASA POWER weather and can take ~10–30 seconds.
           </p>
         </div>
+      </form>
+
+      {predicting && (
+        <div className="yield-notice mt-6" role="status" aria-live="polite">
+          <LoadingSpinner size="sm" />
+          <p>Fetching live NASA POWER weather and running the yield model…</p>
+        </div>
       )}
+
+      {result && prediction && (
+        <section className="yield-result mt-8" aria-live="polite">
+          <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
+            <div>
+              <span className="eyeline">Prediction result</span>
+              <h2 className="text-xl sm:text-2xl font-bold text-gray-900 mt-1">
+                {result.resolved_request.crop} · {result.resolved_request.season} {result.resolved_request.year}
+              </h2>
+              <p className="text-sm text-gray-600">
+                {MODE_LABELS[result.resolved_request.mode]} model ·{' '}
+                {result.provenance.location.coordinate_source === 'explicit_latitude_longitude'
+                  ? `${result.resolved_request.state} · ${result.provenance.location.latitude.toFixed(2)}°N, ${result.provenance.location.longitude.toFixed(2)}°E`
+                  : `${result.resolved_request.district}, ${result.resolved_request.state}`}
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <span className="yield-chip">{Math.round(result.uncertainty.level * 100)}% interval</span>
+              <span className="yield-chip">{result.model.model_name ?? 'ML model'}</span>
+            </div>
+          </div>
+
+          {result.provenance.warnings.length > 0 && (
+            <div className="yield-notice yield-notice-warning mt-4">
+              <AlertTriangle className="w-4 h-4" aria-hidden="true" />
+              <div>
+                <p className="font-semibold text-gray-900">Read before using this estimate</p>
+                <ul className="mt-1 space-y-1 text-sm text-gray-700 list-disc pl-5">
+                  {result.provenance.warnings.map((warning, index) => (
+                    <li key={index}>{describeWarning(warning)}</li>
+                  ))}
+                </ul>
+              </div>
+            </div>
+          )}
+
+          <div className="yield-hero mt-4">
+            <div>
+              <p className="yield-label">Estimated yield</p>
+              <p className="yield-big">
+                {formatNumber(prediction.yield_q_ha)} <span>q/ha</span>
+              </p>
+              <p className="text-sm text-gray-600">
+                90% interval {formatNumber(prediction.interval_90_q_ha[0])}–{formatNumber(prediction.interval_90_q_ha[1])} q/ha
+              </p>
+            </div>
+            <div className="min-w-0">
+              <div
+                className="yield-range"
+                role="img"
+                aria-label={`90% interval ${formatNumber(prediction.interval_90_q_ha[0])} to ${formatNumber(prediction.interval_90_q_ha[1])} quintals per hectare; estimate ${formatNumber(prediction.yield_q_ha)}; historical baseline ${formatNumber(prediction.historical_baseline_q_ha)}`}
+              >
+                <span
+                  className="yield-range-bar"
+                  style={{
+                    left: position(prediction.interval_90_q_ha[0]),
+                    width: `calc(${position(prediction.interval_90_q_ha[1])} - ${position(prediction.interval_90_q_ha[0])})`,
+                  }}
+                />
+                <span className="yield-range-baseline" style={{ left: position(prediction.historical_baseline_q_ha) }} />
+                <span className="yield-range-point" style={{ left: position(prediction.yield_q_ha) }} />
+              </div>
+              <div className="yield-legend">
+                <span><i className="yield-swatch yield-swatch-interval" aria-hidden="true" /> 90% interval</span>
+                <span><i className="yield-swatch yield-swatch-point" aria-hidden="true" /> Estimate</span>
+                <span><i className="yield-swatch yield-swatch-baseline" aria-hidden="true" /> Historical baseline</span>
+              </div>
+            </div>
+          </div>
+
+          <div className="yield-result-grid mt-4">
+            <div className="yield-tile">
+              <p className="yield-label">Historical baseline</p>
+              <p className="yield-tile-value">
+                {formatNumber(prediction.historical_baseline_q_ha)} <span>q/ha</span>
+              </p>
+              <p className="text-xs text-gray-600">
+                {prediction.vs_historical_baseline_pct === null
+                  ? 'No baseline comparison available.'
+                  : `${signedPercent(prediction.vs_historical_baseline_pct)} vs the prior-year history baseline.`}
+                {result.provenance.history.latest_label_year_used !== null
+                  && ` Latest label used: ${result.provenance.history.latest_label_year_used}.`}
+              </p>
+            </div>
+
+            <div className="yield-tile">
+              <p className="yield-label">Total harvest</p>
+              {prediction.harvest ? (
+                <>
+                  <p className="yield-tile-value">
+                    {formatNumber(prediction.harvest.total_harvest_tonnes)} <span>tonnes</span>
+                  </p>
+                  <p className="text-xs text-gray-600">
+                    For {formatArea(prediction.harvest.area_ha)} ha · 90% range{' '}
+                    {formatNumber(prediction.harvest.total_harvest_interval_90_tonnes[0])}–
+                    {formatNumber(prediction.harvest.total_harvest_interval_90_tonnes[1])} t
+                  </p>
+                </>
+              ) : (
+                <>
+                  <p className="yield-tile-value text-gray-500">—</p>
+                  <p className="text-xs text-gray-600">Enter an area in hectares to estimate total harvest.</p>
+                </>
+              )}
+            </div>
+
+            <div className="yield-tile">
+              <p className="yield-label">Low-yield risk (heuristic)</p>
+              <p className="yield-tile-value">{formatRisk(prediction.low_yield_risk)}</p>
+              <p className="text-xs text-gray-600">
+                {prediction.low_yield_definition} (threshold {formatNumber(prediction.low_yield_threshold_q_ha)} q/ha).{' '}
+                {prediction.low_yield_risk_note}.
+              </p>
+            </div>
+          </div>
+
+          <div className="yield-detail-grid mt-4">
+            <div className="yield-tile">
+              <div className="flex items-center gap-2 mb-2">
+                <CloudSun className="w-4 h-4 text-green-600" aria-hidden="true" />
+                <h3 className="font-semibold text-gray-900">Weather stress watch</h3>
+                <span className="yield-chip ml-auto">Heuristic</span>
+              </div>
+              {prediction.rule_based_stress.active_flags.length > 0 ? (
+                <ul className="flex flex-wrap gap-2 mb-2">
+                  {prediction.rule_based_stress.active_flags.map((flag) => (
+                    <li key={flag} className="yield-flag">
+                      <AlertTriangle className="w-3.5 h-3.5" aria-hidden="true" />
+                      {STRESS_LABELS[flag] ?? flag.replace(/_/g, ' ')}
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="text-sm font-medium text-gray-800 mb-2">No rule-based watch flags triggered</p>
+              )}
+              <p className="text-xs text-gray-600">
+                Window: {prediction.rule_based_stress.window} ({prediction.rule_based_stress.window_days} days).{' '}
+                {prediction.rule_based_stress.note}
+              </p>
+            </div>
+
+            <div className="yield-tile">
+              <div className="flex items-center gap-2 mb-2">
+                <CalendarRange className="w-4 h-4 text-green-600" aria-hidden="true" />
+                <h3 className="font-semibold text-gray-900">Indicative harvest window</h3>
+                <span className="yield-chip ml-auto">Planning heuristic</span>
+              </div>
+              <p className="text-sm font-semibold text-gray-900 mb-1">
+                {prediction.indicative_harvest_window.earliest} to {prediction.indicative_harvest_window.latest}
+              </p>
+              <p className="text-xs text-gray-600">{prediction.indicative_harvest_window.basis}.</p>
+            </div>
+          </div>
+
+          <details className="yield-provenance mt-4">
+            <summary className="cursor-pointer font-semibold text-gray-900">
+              <Info className="w-4 h-4 text-green-600 inline mr-2 -mt-0.5" aria-hidden="true" />
+              How this estimate was produced
+            </summary>
+            <dl className="mt-3 text-sm">
+              <div>
+                <dt className="font-semibold text-gray-800">Model</dt>
+                <dd className="text-gray-600">
+                  {result.model.model_name ?? 'Gradient boosting'} ({MODE_LABELS[result.resolved_request.mode]} mode,
+                  {' '}package {result.model.package_version ?? '1.0.0'}).
+                  {result.model.training_label_years && ` Trained on ${result.model.training_label_years}.`}
+                </dd>
+              </div>
+              <div>
+                <dt className="font-semibold text-gray-800">Location</dt>
+                <dd className="text-gray-600">
+                  {result.provenance.location.latitude.toFixed(4)}°N, {result.provenance.location.longitude.toFixed(4)}°E —{' '}
+                  {result.provenance.location.source} (confidence: {result.provenance.location.coordinate_confidence}).{' '}
+                  {result.provenance.location.note}
+                </dd>
+              </div>
+              <div>
+                <dt className="font-semibold text-gray-800">Weather</dt>
+                <dd className="text-gray-600">
+                  {result.provenance.weather.source}. Requested {result.provenance.weather.requested_window.start} to{' '}
+                  {result.provenance.weather.requested_window.end}. {result.provenance.weather.note}
+                </dd>
+              </div>
+              <div>
+                <dt className="font-semibold text-gray-800">Historical yield features</dt>
+                <dd className="text-gray-600">
+                  {result.provenance.history.source}. Target-year labels excluded before{' '}
+                  {result.provenance.history.target_year_labels_excluded_before}; latest label year used:{' '}
+                  {result.provenance.history.latest_label_year_used ?? 'none'}.
+                </dd>
+              </div>
+              <div>
+                <dt className="font-semibold text-gray-800">Uncertainty interval</dt>
+                <dd className="text-gray-600">
+                  {result.uncertainty.method}; calibration source: {result.uncertainty.calibration_source ?? 'not specified'}.{' '}
+                  {result.uncertainty.note}
+                </dd>
+              </div>
+            </dl>
+          </details>
+        </section>
+      )}
+
+      <div className="yield-footnote mt-8">
+        <p>{options?.caveat ?? FALLBACK_CAVEAT}</p>
+        <p>
+          Intervals are crop-conditional empirical ranges, low-yield risk is a heuristic estimate, and weather
+          stress flags and harvest windows are rule-based aids — not guarantees or field-validated probabilities.
+        </p>
+      </div>
     </div>
   );
 };

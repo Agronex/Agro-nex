@@ -15,6 +15,11 @@ services:
         sync: false
       - key: ML_SERVICE_TOKEN
         sync: false
+      # Standalone yield inference Space (service-to-service only).
+      - key: YIELD_SERVICE_URL
+        sync: false
+      - key: YIELD_SERVICE_TOKEN
+        sync: false
       # Comma-separated list of allowed CORS origins.
       # Set this after deploying agronex-frontend to your Vercel URL:
       - key: ALLOWED_ORIGINS

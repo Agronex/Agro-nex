@@ -2,7 +2,7 @@ import { generateKeyPair, exportJWK, SignJWT } from "jose";
 
 process.env.NODE_ENV = "test";
 process.env.ALLOWED_ORIGINS = "https://agronex1.vercel.app,https://agro-nex.vercel.app,https://agronex1-git-main-team.vercel.app";
-for (const key of ["GITHUB_TOKEN", "GITHUB_MODELS_ENDPOINT", "ML_SERVICE_URL", "ML_SERVICE_TOKEN", "DATA_GOV_API_KEY", "TOMORROW_KEY", "REDIS_URL", "TRUST_PROXY", "RENDER"]) {
+for (const key of ["GITHUB_TOKEN", "GITHUB_MODELS_ENDPOINT", "ML_SERVICE_URL", "ML_SERVICE_TOKEN", "YIELD_SERVICE_URL", "YIELD_SERVICE_TOKEN", "DATA_GOV_API_KEY", "TOMORROW_KEY", "REDIS_URL", "TRUST_PROXY", "RENDER"]) {
   delete process.env[key];
 }
 const { privateKey, publicKey } = await generateKeyPair("RS256");
