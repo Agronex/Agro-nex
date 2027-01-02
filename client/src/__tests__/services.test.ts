@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { yieldOptionsFixture, yieldRequestFixture, yieldResultFixture } from "../../test/yield-fixtures";
 import { getAlerts, invalidateAlertCache } from "../services/alertService";
 import { getWeatherData } from "../services/weatherService";
 import { getCropPrices } from "../services/cropDataService";
@@ -9,6 +10,7 @@ import { getIrrigationAdvice } from "../utils/irrigationUtils";
 import {
   getYieldOptions,
   invalidateYieldOptionsCache,
+  latestYieldYear,
   parseYieldOptions,
   parseYieldResult,
   predictYield,
@@ -118,117 +120,21 @@ it("filters corrupt price ranges without inventing a previous price", async () =
   expect(result[0]).not.toHaveProperty("previousPrice");
 });
 
-const yieldOptionsFixture = {
-  schema_version: "1.0",
-  crops: ["Rice", "Wheat"],
-  seasons: ["Kharif", "Rabi"],
-  crop_seasons: { Rice: ["Kharif", "Rabi"], Wheat: ["Rabi"] },
-  states: ["Tamil Nadu"],
-  districts: { "Tamil Nadu": ["THANJAVUR"] },
-  min_year: 1998,
-  max_year: 2100,
-  harvest_duration_days: { Rice: [100, 160] },
-  harvest_duration_note: "Indicative planning heuristic.",
-  stress_rule_flags: ["heat_stress_watch"],
-  stress_rule_note: "Rule-based watch flags.",
-  caveat: "Trained on 1998-2010 labels.",
-};
-
-const yieldRequestFixture = {
-  mode: "in_season" as const,
-  crop: "Rice",
-  season: "Kharif",
-  year: 2013,
-  state: "Tamil Nadu",
-  district: "THANJAVUR",
-  area_ha: 100,
-};
-
-const yieldResultFixture = {
-  schema_version: "1.0",
-  model: {
-    package_version: "1.0.0",
-    mode: "in_season",
-    model_name: "HistGradientBoosting",
-    model_file: "model_in_season.joblib",
-    selection_metric: "validation_rmse_log",
-    validation_rmse_log: 0.32,
-    training_label_years: "1998-2010",
-    history_label_years: "1997-2014",
-  },
-  resolved_request: {
-    mode: "in_season",
-    crop: "Rice",
-    season: "Kharif",
-    year: 2013,
-    state: "Tamil Nadu",
-    district: "THANJAVUR",
-  },
-  prediction: {
-    unit: "quintals_per_hectare",
-    yield_q_ha: 29.147,
-    interval_90_q_ha: [16.986, 50.015],
-    historical_baseline_q_ha: 28.686,
-    vs_historical_baseline_pct: 1.61,
-    low_yield_definition: "yield below 80% of the prior-year historical baseline",
-    low_yield_threshold_q_ha: 22.949,
-    low_yield_risk: 0.066,
-    low_yield_risk_note: "empirical calibration-residual CDF estimate",
-    harvest: {
-      area_ha: 100,
-      total_harvest_tonnes: 291.47,
-      total_harvest_interval_90_tonnes: [169.86, 500.15],
-    },
-    gross_revenue: null,
-    rule_based_stress: {
-      window_prefix: "cur",
-      window: "season start through in-season cutoff",
-      window_days: 92,
-      flags: { heat_stress_watch: true, dry_spell_watch: false },
-      active_flags: ["heat_stress_watch"],
-      note: "Transparent rule-based heuristic watch flags.",
-    },
-    indicative_harvest_window: {
-      earliest: "2013-09-09",
-      latest: "2013-11-08",
-      basis: "indication only: season start plus extension duration range",
-      learned_from_labels: false,
-    },
-  },
-  uncertainty: {
-    level: 0.9,
-    method: "crop-conditional split conformal on log-yield residuals",
-    q_log: 0.54,
-    n_calibration_residuals: 849,
-    calibration_source: "split_conformal_2011",
-    note: "Interval is conditional on crop and mode.",
-  },
-  provenance: {
-    location: {
-      source: "district_crosswalk:postal_median_exact",
-      coordinate_source: "postal_median_exact",
-      coordinate_confidence: "medium",
-      latitude: 10.7037,
-      longitude: 79.2413,
-      district: "THANJAVUR",
-      note: "No app default coordinates were used.",
-    },
-    weather: {
-      source: "NASA POWER Daily API v2",
-      requested_window: { start: "2008-01-01", end: "2013-08-31" },
-      variables: ["T2M_MAX", "PRECTOTCORR"],
-      note: "Weather is fetched at inference time and cached.",
-    },
-    history: {
-      source: "DES district-wise season-wise crop production",
-      time_aware_history_function: "year-column shift(1) before rolling statistics",
-      target_year_labels_excluded_before: 2013,
-      latest_label_year_used: 2012,
-      baseline_source_code: 1,
-    },
-    warnings: [],
-  },
-};
+it("offers a target year only after the required observed weather window ends", () => {
+  for (const [season, start, cutoff] of [
+    ["Kharif", "06-01", "09-01"], ["Rabi", "10-01", "01-01"],
+    ["Summer", "03-01", "05-01"], ["Autumn", "09-01", "11-01"],
+    ["Winter", "11-01", "01-01"], ["Whole Year", "01-01", "07-01"],
+  ]) {
+    for (const mode of ["pre_sowing", "in_season"] as const) {
+      const monthDay = mode === "pre_sowing" ? start : cutoff;
+      const year = mode === "in_season" && monthDay === "01-01" ? 2027 : 2026;
+      const boundary = new Date(`${year}-${monthDay}T00:00:00Z`);
+      expect(latestYieldYear(mode, season, new Date(+boundary - 1))).toBe(2025);
+      expect(latestYieldYear(mode, season, boundary)).toBe(2026);
+    }
+  }
+});
 
 it("loads yield options with auth, caches them, and refreshes on demand", async () => {
   const fetch = vi.fn<(url: string, init: RequestInit) => Promise<Response>>(

@@ -9,7 +9,7 @@ AgroNex is a smart farming web app for crop monitoring, weather insights, diseas
 | Frontend | React, TypeScript, Vite, Tailwind CSS | Farmer-facing UI, chat, dashboard, weather, disease scan, yield prediction, logbook |
 | Node server | Express, Node.js | App API, security, CORS, rate limiting, chat orchestration, disease and yield proxies |
 | ML backend (disease) | Python, Flask, Gunicorn, PyTorch | Crop disease inference API hosted on a Hugging Face Space (`CropDiseaseDetection/`) |
-| ML backend (yield) | Python, Flask, Gunicorn, LightGBM, scikit-learn | Standalone yield inference API hosted on a Hugging Face Space (`YieldPrediction/`) |
+| ML backend (yield) | Python, FastAPI, Gradio, LightGBM, scikit-learn | Standalone yield inference API hosted on a Hugging Face Space (`YieldPrediction/`) |
 | Data/auth | Firebase Auth, Firestore | User accounts, settings, chat threads, app data |
 
 ## Core features
@@ -187,8 +187,7 @@ Yield prediction runs in its own Hugging Face Space ([`sriganesh712/yield-predic
 - OpenCV
 
 ### Yield backend
-- Flask
-- Gunicorn
+- Gradio, FastAPI and Uvicorn (Flask and Gunicorn for Docker)
 - LightGBM
 - scikit-learn
 - pandas / NumPy
@@ -245,7 +244,7 @@ Vite dev and preview proxy the same path to the local Node server on port 5000.
 | --- | --- |
 | `ML_SERVICE_TOKEN` | Same value as the Node `YIELD_SERVICE_TOKEN`; required by default |
 | `REQUIRE_ML_TOKEN` | Set to `false` only for local offline development; never in deployment |
-| `PORT` | Space port (default `7860`) |
+| `GRADIO_SERVER_NAME`, `GRADIO_SERVER_PORT` | Bind address and port for `app.py` (defaults: `0.0.0.0`, `PORT` or `7860`) |
 | `ARTIFACT_DIR` | Runtime artifact directory (defaults to `artifacts/` in the Space) |
 | `AGRONEX_WEATHER_CACHE` | NASA POWER cache directory (defaults to `cache/weather` in the Space) |
 | `MAX_REQUEST_KB` | Max request body in KB (default `16`) |
@@ -263,19 +262,57 @@ Do not commit service-account JSON, `.env` files, or private security rules. The
 
 ## Local development
 
-The default web build connects to hosted Firebase. Use the [isolated emulator tests](AUDIT.md#local-verification) for disposable test accounts and writes. These run separately from the API tests because the API requires signed Firebase tokens. Use a clean checkout without hosted credentials for testing.
+Use Node 24. In a fresh checkout, run `npm ci --prefix server` and `npm ci --prefix client` once from the repository root. For normal use, the local web app connects to hosted Firebase. Sign in with your own account. For disposable accounts use the Playwright instructions below.
 
-```bash
-# Use Node 24. Start the frontend and server in separate terminals.
-cd client
-npm ci
-npm run dev
+### Run the app with the deployed yield model
 
-# Second terminal, starting from repository root
-cd server
-npm ci
-npm start
+Set `VITE_BACKEND_URL=http://localhost:5000` in `client/.env`. In `server/.env`, set `YIELD_SERVICE_URL=https://sriganesh712-yield-prediction.hf.space` and `YIELD_SERVICE_TOKEN` to the yield Space's `ML_SERVICE_TOKEN`. Keep the secret on the server. Other integrations use the separate settings listed above.
+
+```powershell
+# Terminal 1, from the repository root
+$env:HOST = '127.0.0.1'
+npm start --prefix server
+
+# Terminal 2, from the repository root
+npm run dev --prefix client
 ```
+
+Open http://localhost:5173 and go to **Yield Prediction**. Select **In-season → Rice → Kharif**, enter **2013**, select **Tamil Nadu → THANJAVUR**, enter **100** hectares and click **Predict yield**. The historical example displays **29.1 q/ha**, a **17.0–50.0 q/ha** 90% interval and **291.5 tonnes**. The form caps the year by the last completed weather window for the selected mode and season. NASA POWER can take additional time to publish observations.
+
+### Use the local yield model in the app
+
+The separately maintained `YieldPrediction/` source and verified artifacts must be present. Use a Python 3.12 or 3.13 environment with `YieldPrediction/requirements.txt` installed. Keep it separate from the disease model's Python environment.
+
+Start a third PowerShell terminal at the repository root. Set `ML_SERVICE_TOKEN` in **this terminal only** to a fresh local secret, then run:
+
+```powershell
+cd YieldPrediction
+$env:GRADIO_SERVER_NAME = '127.0.0.1'
+$env:GRADIO_SERVER_PORT = '7863'
+py -3.13 -B app.py
+```
+
+Check http://127.0.0.1:7863/health. In the **Node terminal**, set `YIELD_SERVICE_TOKEN` to that same local secret and `$env:YIELD_SERVICE_URL = 'http://127.0.0.1:7863'` before starting or restarting Express. Leave the Node disease service variables alone. The browser still uses port 5000. Normal sign-in uses hosted Firebase, and uncached weather requires NASA POWER access.
+
+### Run Playwright with isolated accounts
+
+Prerequisites: Node 24, Java 21+ on `PATH` (tested with Java 25), the private `firestore.rules` beside `firebase.local.json`, and Playwright Chromium. To install the browser, run `npx.cmd playwright install --only-shell chromium` from `client/` once. The Firebase CLI may download the emulator on first use.
+
+From the **repository root** in PowerShell:
+
+```powershell
+npx.cmd --yes firebase-tools@16.0.1 emulators:exec --project demo-agronex --config firebase.local.json --only "auth,firestore" "node client/test/browser.mjs"
+```
+
+If both `demo-agronex` emulators are already running on 9099 and 8080, just run `node client/test/browser.mjs`. The test builds an isolated client in `client/node_modules/.cache/browser-test`, uses port 4173, and checks signup, navigation, yield option recovery, validation, edits during prediction, result visibility and mobile layout. API responses are fixtures by default. Set `REVIEW_DIR` to an absolute folder for screenshots.
+
+**With real local yield inference:** use the Python environment and artifacts described above. Before running either test command, set `YIELD_TEST_PYTHON` to the full path of that environment's Python executable, for example:
+
+```powershell
+$env:YIELD_TEST_PYTHON = py -3.13 -c "import sys; print(sys.executable)"
+```
+
+This starts the local Gradio/FastAPI app on a free loopback port and Express on 5077. It exercises the district example and a pre-sowing coordinate request (10.78°N, 79.24°E). The first run needs internet for NASA POWER; subsequent runs may use the weather cache. Only the test process uses signed fixtures in place of unsigned emulator tokens and a temporary service secret. Other providers stay simulated. Remove the setting with `Remove-Item Env:YIELD_TEST_PYTHON` to return to fixture-only tests.
 
 ## Disease detection flow
 

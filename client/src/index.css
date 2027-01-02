@@ -179,7 +179,6 @@ body:has(.confirm-dialog[open]) {overflow:hidden}
 .market-list .text-right {flex-shrink:0}
 .market-list .bg-green-400 {background:var(--green)}
 .yield-report,.scan-report,.community,[data-view=settings] .view-content {max-width:970px;margin-inline:auto}
-.yield-report select {flex-basis:185px}
 .workspace .scan-report .border-dashed {background:var(--paper);border-color:var(--line);border-radius:18px}
 .workspace .scan-report .border-dashed:is(:hover,.border-green-500) {background:var(--soft);border-color:var(--green)}
 .scan-report .self-start {align-self:center;max-width:48rem;width:100%}
@@ -191,9 +190,15 @@ body:has(.confirm-dialog[open]) {overflow:hidden}
 
 /* Yield prediction */
 .yield-form {display:grid;gap:18px}
-.yield-form .segments {margin-bottom:0}
+.yield-form .segments {margin-bottom:0;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));max-width:320px}
+.workspace .yield-form .segments button {border-radius:12px;padding:8px;font-size:.875rem}
+.yield-form .segments button:disabled {opacity:.55;cursor:not-allowed}
+.yield-submit {flex-shrink:0}
+.yield-field [aria-invalid=true] {border-color:currentColor;outline:2px solid #b93930}
+.yield-field [aria-invalid=true]:focus {outline:2px solid #b93930;outline-offset:2px}
+[data-theme=dark] .yield-field [aria-invalid=true] {outline-color:#ffbcb2}
 .yield-label {display:block;font:600 .72rem/1.5 var(--mono);text-transform:uppercase;letter-spacing:.08em;color:var(--muted)}
-.yield-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr));gap:14px;margin-top:12px}
+.yield-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr));gap:14px}
 .yield-field {display:grid;gap:6px;align-content:start;min-width:0}
 .yield-field label {font-size:.85rem;font-weight:650;color:var(--ink)}
 .yield-field small {font-size:.75rem;line-height:1.45;color:var(--muted)}
@@ -228,7 +233,7 @@ body:has(.confirm-dialog[open]) {overflow:hidden}
 .yield-tile-value span {font:500 .74rem/1.4 var(--mono);color:var(--muted);letter-spacing:0}
 .yield-flag {display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;border:1px solid #ecd9a4;background:#fbf3dc;color:#674d07;font-size:.76rem;font-weight:600;line-height:1.5}
 .yield-provenance {border-top:1px solid var(--line);padding-top:16px}
-.yield-provenance summary {font-size:.9rem}
+.yield-provenance summary {font-size:.9rem;min-height:44px;padding-block:10px}
 .yield-provenance dl {display:grid;gap:10px;margin:0}
 .yield-provenance dl>div {display:grid;grid-template-columns:150px minmax(0,1fr);gap:4px 16px}
 .yield-provenance dd {margin:0;line-height:1.55}

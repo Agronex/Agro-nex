@@ -9,7 +9,7 @@ import {
   Sprout,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
-import { getYieldOptions, predictYield } from '../services/yieldService';
+import { getYieldOptions, latestYieldYear, predictYield } from '../services/yieldService';
 import type { YieldMode, YieldOptions, YieldRequest, YieldResult } from '../types';
 import LoadingSpinner from './LoadingSpinner';
 
@@ -109,7 +109,7 @@ const YieldPrediction: React.FC = () => {
   const [mode, setMode] = useState<YieldMode>('in_season');
   const [crop, setCrop] = useState('');
   const [season, setSeason] = useState('');
-  const [yearInput, setYearInput] = useState(() => String(new Date().getFullYear()));
+  const [yearInput, setYearInput] = useState('');
   const [stateName, setStateName] = useState('');
   const [locationMode, setLocationMode] = useState<'district' | 'coordinates'>('district');
   const [district, setDistrict] = useState('');
@@ -117,9 +117,23 @@ const YieldPrediction: React.FC = () => {
   const [longitude, setLongitude] = useState('');
   const [areaInput, setAreaInput] = useState('');
 
-  const [formError, setFormError] = useState('');
+  const [formError, setFormError] = useState<{ field?: string; message: string } | null>(null);
   const [predicting, setPredicting] = useState(false);
   const [result, setResult] = useState<YieldResult | null>(null);
+  const resultRef = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    // The landing page can leave smooth scrolling enabled on the document.
+    // Keep keyboard focus and its on-screen position together.
+    if (result) {
+      resultRef.current?.focus({ preventScroll: true });
+      resultRef.current?.scrollIntoView({ block: 'start', behavior: 'instant' });
+    } else if (formError) {
+      const target = document.getElementById(formError.field ? `yield-${formError.field}` : 'yield-error');
+      target?.focus({ preventScroll: true });
+      target?.scrollIntoView({ block: 'center', behavior: 'instant' });
+    }
+  }, [result, formError]);
 
   useEffect(() => () => {
     optionsAbort.current?.abort();
@@ -139,12 +153,6 @@ const YieldPrediction: React.FC = () => {
       if (controller.signal.aborted) return;
       optionsRef.current = loaded;
       setOptions(loaded);
-      setYearInput((current) => {
-        const parsed = Number(current);
-        if (Number.isInteger(parsed) && parsed >= loaded.min_year && parsed <= loaded.max_year) return current;
-        const fallbackYear = Math.min(loaded.max_year, Math.max(loaded.min_year, new Date().getFullYear()));
-        return String(fallbackYear);
-      });
     } catch (error) {
       if (controller.signal.aborted) return;
       setOptionsError(error instanceof Error ? error.message : 'Location and crop options could not be loaded.');
@@ -162,14 +170,26 @@ const YieldPrediction: React.FC = () => {
   const crops = options?.crops ?? FALLBACK_CROPS;
   const cropSeasons = options?.crop_seasons ?? FALLBACK_CROP_SEASONS;
   const availableSeasons = crop ? (cropSeasons[crop] ?? []) : [];
-  const states = options?.states ?? FALLBACK_STATES;
+  const states = options ? [...options.states].sort() : FALLBACK_STATES;
   const districts = stateName ? (options?.districts[stateName] ?? []) : [];
   const minYear = options?.min_year ?? FALLBACK_MIN_YEAR;
-  const maxYear = options?.max_year ?? FALLBACK_MAX_YEAR;
+  const maxYear = Math.min(options?.max_year ?? FALLBACK_MAX_YEAR, latestYieldYear(mode, season));
+
+  const fieldProps = (field: string) => ({
+    id: `yield-${field}`,
+    'aria-invalid': formError?.field === field || undefined,
+    'aria-describedby': formError?.field === field ? 'yield-error' : undefined,
+  });
+  const fieldError = (field: string) => formError?.field === field && (
+    <p id="yield-error" role="alert" className="text-sm text-red-600">{formError.message}</p>
+  );
 
   const clearResult = () => {
+    predictAbort.current?.abort();
+    predictAbort.current = null;
+    setPredicting(false);
     setResult(null);
-    setFormError('');
+    setFormError(null);
   };
 
   const handleCropChange = (value: string) => {
@@ -180,26 +200,25 @@ const YieldPrediction: React.FC = () => {
 
   const handleStateChange = (value: string) => {
     setStateName(value);
-    setDistrict((current) => ((options?.districts[value] ?? []).includes(current) ? current : ''));
+    setDistrict('');
     clearResult();
   };
 
-  const buildRequest = (): { request?: YieldRequest; error?: string } => {
-    if (!crop) return { error: 'Choose a crop.' };
-    if (!season) return { error: 'Choose a season for this crop.' };
+  const buildRequest = (): YieldRequest | { field: string; message: string } => {
+    if (!crop) return { field: 'crop', message: 'Choose a crop.' };
+    if (!season) return { field: 'season', message: 'Choose a season for this crop.' };
 
     const yearText = yearInput.trim();
     const year = Number(yearText);
     if (!/^\d+$/.test(yearText) || !Number.isInteger(year) || year < minYear || year > maxYear) {
-      return { error: `Enter a year between ${minYear} and ${maxYear}.` };
+      return { field: 'year', message: `Enter a year between ${minYear} and ${maxYear}. The model needs observed weather for the selected season and mode.` };
     }
-    if (!stateName) return { error: 'Choose a state or union territory.' };
+    if (!stateName) return { field: 'state', message: 'Choose a state or union territory.' };
 
     const request: YieldRequest = { mode, crop, season, year, state: stateName };
 
     if (locationMode === 'district') {
-      if (!options) return { error: 'Load the location list to use district lookup, or switch to coordinates.' };
-      if (!district) return { error: 'Choose a district, or switch to coordinates.' };
+      if (!district) return { field: 'district', message: 'Choose a district, or switch to coordinates.' };
       request.district = district;
     } else {
       const latText = latitude.trim();
@@ -207,10 +226,16 @@ const YieldPrediction: React.FC = () => {
       const lat = Number(latText);
       const lon = Number(lonText);
       if (!latText || !lonText || !Number.isFinite(lat) || !Number.isFinite(lon)) {
-        return { error: 'Enter both latitude and longitude, or switch to district lookup.' };
+        return {
+          field: !latText || !Number.isFinite(lat) ? 'latitude' : 'longitude',
+          message: 'Enter both latitude and longitude.',
+        };
       }
       if (lat < 6 || lat > 38 || lon < 67 || lon > 98) {
-        return { error: 'Coordinates must be inside India: latitude 6–38, longitude 67–98.' };
+        return {
+          field: lat < 6 || lat > 38 ? 'latitude' : 'longitude',
+          message: 'Coordinates must be inside India: latitude 6–38, longitude 67–98.',
+        };
       }
       request.latitude = lat;
       request.longitude = lon;
@@ -220,24 +245,24 @@ const YieldPrediction: React.FC = () => {
     if (areaInput.trim()) {
       const area = Number(areaInput.trim());
       if (!Number.isFinite(area) || area <= 0) {
-        return { error: 'Enter an area in hectares greater than 0, or leave it blank.' };
+        return { field: 'area', message: 'Enter an area in hectares greater than 0, or leave it blank.' };
       }
       request.area_ha = area;
     }
 
-    return { request };
+    return request;
   };
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!user || predicting) return;
-    const { request, error } = buildRequest();
-    if (error || !request) {
-      setFormError(error ?? 'Check the form and try again.');
+    const request = buildRequest();
+    if ('field' in request) {
+      setFormError(request);
       setResult(null);
       return;
     }
-    setFormError('');
+    setFormError(null);
     predictAbort.current?.abort();
     const controller = new AbortController();
     predictAbort.current = controller;
@@ -245,12 +270,13 @@ const YieldPrediction: React.FC = () => {
     setResult(null);
     try {
       const token = await user.getIdToken();
+      if (controller.signal.aborted) return;
       const prediction = await predictYield(token, request, controller.signal);
       if (controller.signal.aborted) return;
       setResult(prediction);
     } catch (err) {
       if (controller.signal.aborted) return;
-      setFormError(err instanceof Error ? err.message : 'Yield prediction failed. Please try again.');
+      setFormError({ message: err instanceof Error ? err.message : 'Yield prediction failed. Please try again.' });
     } finally {
       if (predictAbort.current === controller) setPredicting(false);
     }
@@ -276,8 +302,7 @@ const YieldPrediction: React.FC = () => {
           <h1 className="view-title">Yield Prediction</h1>
         </div>
         <p className="text-sm text-gray-600 max-w-3xl">
-          Location-specific yield estimates from historical district yield records and live NASA POWER weather.
-          Enter the crop, season, year and an explicit location — no default coordinates are used.
+          Estimate yield from local crop records and NASA POWER weather. Choose a district or enter coordinates.
         </p>
       </header>
 
@@ -311,28 +336,33 @@ const YieldPrediction: React.FC = () => {
                 key={option.value}
                 type="button"
                 aria-pressed={mode === option.value}
-                onClick={() => { setMode(option.value); clearResult(); }}
+                onClick={() => {
+                  if (mode === option.value) return;
+                  setMode(option.value);
+                  clearResult();
+                }}
               >
                 {option.label}
               </button>
             ))}
           </div>
-          <p className="text-xs text-gray-600">{MODE_HINTS[mode]}</p>
+          <p className="mt-2 text-sm text-gray-600">{MODE_HINTS[mode]}</p>
         </div>
 
         <div className="yield-grid">
           <div className="yield-field">
             <label htmlFor="yield-crop">Crop</label>
-            <select id="yield-crop" value={crop} onChange={(event) => handleCropChange(event.target.value)}>
+            <select {...fieldProps('crop')} value={crop} onChange={(event) => handleCropChange(event.target.value)}>
               <option value="">Select crop</option>
               {crops.map((name) => <option key={name} value={name}>{name}</option>)}
             </select>
+            {fieldError('crop')}
           </div>
 
           <div className="yield-field">
             <label htmlFor="yield-season">Season</label>
             <select
-              id="yield-season"
+              {...fieldProps('season')}
               value={season}
               disabled={!crop}
               onChange={(event) => { setSeason(event.target.value); clearResult(); }}
@@ -340,30 +370,35 @@ const YieldPrediction: React.FC = () => {
               <option value="">{crop ? 'Select season' : 'Select crop first'}</option>
               {availableSeasons.map((name) => <option key={name} value={name}>{name}</option>)}
             </select>
+            {fieldError('season')}
           </div>
 
           <div className="yield-field">
             <label htmlFor="yield-year">Target year</label>
             <input
-              id="yield-year"
+              {...fieldProps('year')}
               type="number"
               inputMode="numeric"
               min={minYear}
               max={maxYear}
               step={1}
               value={yearInput}
-              placeholder={`${minYear}–${maxYear}`}
+              placeholder={season ? `${minYear}–${maxYear}` : 'Enter year'}
               onChange={(event) => { setYearInput(event.target.value); clearResult(); }}
             />
-            <small>{minYear}–{maxYear}. Historical yield labels end in 2014, so later years warn about stale history.</small>
+            {fieldError('year')}
+            {season && formError?.field !== 'year' && (
+              <small>{minYear}–{maxYear}, subject to weather availability. Yield records end in 2014.</small>
+            )}
           </div>
 
           <div className="yield-field">
             <label htmlFor="yield-state">State / UT</label>
-            <select id="yield-state" value={stateName} onChange={(event) => handleStateChange(event.target.value)}>
+            <select {...fieldProps('state')} value={stateName} onChange={(event) => handleStateChange(event.target.value)}>
               <option value="">Select state</option>
               {states.map((name) => <option key={name} value={name}>{name}</option>)}
             </select>
+            {fieldError('state')}
           </div>
         </div>
 
@@ -373,46 +408,55 @@ const YieldPrediction: React.FC = () => {
             <button
               type="button"
               aria-pressed={locationMode === 'district'}
-              onClick={() => { setLocationMode('district'); clearResult(); }}
+              disabled={!options}
+              onClick={() => {
+                if (locationMode === 'district') return;
+                setLocationMode('district');
+                clearResult();
+              }}
             >
               District lookup
             </button>
             <button
               type="button"
               aria-pressed={locationMode === 'coordinates'}
-              onClick={() => { setLocationMode('coordinates'); clearResult(); }}
+              onClick={() => {
+                if (locationMode === 'coordinates') return;
+                setLocationMode('coordinates');
+                clearResult();
+              }}
             >
               Coordinates
             </button>
           </div>
 
-          {locationMode === 'district' ? (
-            <div className="yield-grid">
+          {optionsLoading && <p className="mt-2 text-sm text-gray-600" role="status">Loading districts…</p>}
+          <div className="yield-grid mt-3">
+            {locationMode === 'district' ? (
               <div className="yield-field">
                 <label htmlFor="yield-district">District</label>
                 <select
-                  id="yield-district"
+                  {...fieldProps('district')}
                   value={district}
                   disabled={!stateName || !options}
                   onChange={(event) => { setDistrict(event.target.value); clearResult(); }}
                 >
                   <option value="">
-                    {!stateName ? 'Select a state first' : !options ? 'Location list unavailable' : 'Select district'}
+                    {!stateName ? 'Select a state first' : optionsLoading ? 'Loading districts…' : 'Select district'}
                   </option>
                   {districts.map((name) => <option key={name} value={name}>{name}</option>)}
                 </select>
+                {fieldError('district')}
                 {stateName && options && districts.length === 0 && (
                   <small>No crosswalk districts are listed for this state/UT. Switch to coordinates.</small>
                 )}
               </div>
-            </div>
-          ) : (
-            <>
-              <div className="yield-grid">
+            ) : (
+              <>
                 <div className="yield-field">
                   <label htmlFor="yield-latitude">Latitude (°N)</label>
                   <input
-                    id="yield-latitude"
+                    {...fieldProps('latitude')}
                     type="number"
                     inputMode="decimal"
                     step="any"
@@ -422,11 +466,12 @@ const YieldPrediction: React.FC = () => {
                     placeholder="6 to 38"
                     onChange={(event) => { setLatitude(event.target.value); clearResult(); }}
                   />
+                  {fieldError('latitude')}
                 </div>
                 <div className="yield-field">
                   <label htmlFor="yield-longitude">Longitude (°E)</label>
                   <input
-                    id="yield-longitude"
+                    {...fieldProps('longitude')}
                     type="number"
                     inputMode="decimal"
                     step="any"
@@ -436,6 +481,7 @@ const YieldPrediction: React.FC = () => {
                     placeholder="67 to 98"
                     onChange={(event) => { setLongitude(event.target.value); clearResult(); }}
                   />
+                  {fieldError('longitude')}
                 </div>
                 <div className="yield-field">
                   <label htmlFor="yield-history-district">District for history (optional)</label>
@@ -446,47 +492,47 @@ const YieldPrediction: React.FC = () => {
                     onChange={(event) => { setDistrict(event.target.value); clearResult(); }}
                   >
                     <option value="">
-                      {!stateName ? 'Select a state first' : !options ? 'Location list unavailable' : 'Use state / national history'}
+                      {!stateName ? 'Select a state first' : optionsLoading ? 'Loading districts…' : 'Use state / national history'}
                     </option>
                     {districts.map((name) => <option key={name} value={name}>{name}</option>)}
                   </select>
                 </div>
-              </div>
-              <p className="text-xs text-gray-600 mt-2">
-                Coordinates are used only as entered (India: latitude 6–38, longitude 67–98). Nothing is filled in from your device location.
-              </p>
-            </>
+              </>
+            )}
+            <div className="yield-field">
+              <label htmlFor="yield-area">Area in hectares (optional)</label>
+              <input
+                {...fieldProps('area')}
+                type="number"
+                inputMode="decimal"
+                step="any"
+                min={0}
+                value={areaInput}
+                placeholder="e.g. 100"
+                onChange={(event) => { setAreaInput(event.target.value); clearResult(); }}
+              />
+              {fieldError('area')}
+              <small>Enter area to see total harvest and its 90% range.</small>
+            </div>
+          </div>
+          {locationMode === 'coordinates' && (
+            <p className="text-xs text-gray-600 mt-2">
+              Use coordinates in India. Your device location is never filled in automatically.
+            </p>
           )}
         </fieldset>
 
-        <div className="yield-grid">
-          <div className="yield-field">
-            <label htmlFor="yield-area">Area in hectares (optional)</label>
-            <input
-              id="yield-area"
-              type="number"
-              inputMode="decimal"
-              step="any"
-              min={0}
-              value={areaInput}
-              placeholder="e.g. 100"
-              onChange={(event) => { setAreaInput(event.target.value); clearResult(); }}
-            />
-            <small>Adds total harvest and its 90% range. Revenue is not calculated here.</small>
-          </div>
-        </div>
-
-        {formError && (
-          <div role="alert" className="yield-notice yield-notice-error">
+        {formError && !formError.field && (
+          <div id="yield-error" role="alert" tabIndex={-1} className="yield-notice yield-notice-error">
             <AlertTriangle className="w-4 h-4" aria-hidden="true" />
-            <p>{formError}</p>
+            <p>{formError.message}</p>
           </div>
         )}
 
         <div className="flex flex-col sm:flex-row sm:items-center gap-3 sm:justify-between">
           <button
             type="submit"
-            disabled={predicting}
+            disabled={predicting || (locationMode === 'district' && !options)}
             className="action-button action-main yield-submit inline-flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
           >
             {predicting ? (
@@ -502,7 +548,7 @@ const YieldPrediction: React.FC = () => {
             )}
           </button>
           <p className="text-xs text-gray-600">
-            Live prediction fetches NASA POWER weather and can take ~10–30 seconds.
+            Fetching weather and calculating yield can take 10–30 seconds.
           </p>
         </div>
       </form>
@@ -515,11 +561,11 @@ const YieldPrediction: React.FC = () => {
       )}
 
       {result && prediction && (
-        <section className="yield-result mt-8" aria-live="polite">
+        <section ref={resultRef} className="yield-result mt-8" tabIndex={-1} aria-labelledby="yield-result-title">
           <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
             <div>
               <span className="eyeline">Prediction result</span>
-              <h2 className="text-xl sm:text-2xl font-bold text-gray-900 mt-1">
+              <h2 id="yield-result-title" className="text-xl sm:text-2xl font-bold text-gray-900 mt-1">
                 {result.resolved_request.crop} · {result.resolved_request.season} {result.resolved_request.year}
               </h2>
               <p className="text-sm text-gray-600">
@@ -631,9 +677,11 @@ const YieldPrediction: React.FC = () => {
 
           <div className="yield-detail-grid mt-4">
             <div className="yield-tile">
-              <div className="flex items-center gap-2 mb-2">
-                <CloudSun className="w-4 h-4 text-green-600" aria-hidden="true" />
-                <h3 className="font-semibold text-gray-900">Weather stress watch</h3>
+              <div className="flex flex-wrap items-center gap-2 mb-2">
+                <h3 className="flex items-center gap-2 font-semibold text-gray-900">
+                  <CloudSun className="w-4 h-4 text-green-600" aria-hidden="true" />
+                  Weather stress watch
+                </h3>
                 <span className="yield-chip ml-auto">Heuristic</span>
               </div>
               {prediction.rule_based_stress.active_flags.length > 0 ? (
@@ -655,9 +703,11 @@ const YieldPrediction: React.FC = () => {
             </div>
 
             <div className="yield-tile">
-              <div className="flex items-center gap-2 mb-2">
-                <CalendarRange className="w-4 h-4 text-green-600" aria-hidden="true" />
-                <h3 className="font-semibold text-gray-900">Indicative harvest window</h3>
+              <div className="flex flex-wrap items-center gap-2 mb-2">
+                <h3 className="flex items-center gap-2 font-semibold text-gray-900">
+                  <CalendarRange className="w-4 h-4 text-green-600" aria-hidden="true" />
+                  Indicative harvest window
+                </h3>
                 <span className="yield-chip ml-auto">Planning heuristic</span>
               </div>
               <p className="text-sm font-semibold text-gray-900 mb-1">

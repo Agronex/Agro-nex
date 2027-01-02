@@ -12,6 +12,23 @@ const PREDICT_TIMEOUT_MS = 100_000;
 
 let optionsCache: { data: YieldOptions; expiresAt: number } | null = null;
 
+// First month after each required weather window, zero-based. Mirrors
+// season_window in the model export; NASA POWER publishes observations only.
+const weatherCutoffs: Record<string, [number, number]> = {
+  //         pre-sowing, in-season
+  Kharif:     [5, 8],
+  Rabi:       [9, 12],
+  Summer:     [2, 4],
+  Autumn:     [8, 10],
+  Winter:     [10, 12],
+  "Whole Year": [0, 6],
+};
+
+export function latestYieldYear(mode: YieldMode, season: string, now = new Date()): number {
+  const cutoff = weatherCutoffs[season]?.[mode === "pre_sowing" ? 0 : 1];
+  return now.getUTCFullYear() - (now.getUTCMonth() < cutoff ? 1 : 0);
+}
+
 /** Clears the in-memory options cache (used when retrying or in tests). */
 export function invalidateYieldOptionsCache(): void {
   optionsCache = null;
